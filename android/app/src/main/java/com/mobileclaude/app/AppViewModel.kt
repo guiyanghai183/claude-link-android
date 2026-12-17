@@ -130,7 +130,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var newChatFolder by mutableStateOf<String?>(null)
         private set
-    var addServerVisible by mutableStateOf(profiles.isEmpty())
+    var desktopVisible by mutableStateOf(false)
+    var addServerVisible by mutableStateOf(false)
     var busy by mutableStateOf(false)
         private set
     var errorMessage by mutableStateOf<String?>(null)

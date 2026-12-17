@@ -1,12 +1,16 @@
-# Claude Link 0.4.0
+# Claude Link 0.4.1
+
+新增[桌面对话](desktop/README.md)。手机通过局域网或可访问电脑的 VPN 扫码配对，可以浏览 ChatGPT 标题、打开原对话、读取可用的 Codex 本机消息。支持手动载入 ChatGPT 导出记录。
 
 Android 客户端通过 SSH 连接 Linux 服务器。底栏提供 Codex、算力、曲线、结果和服务器五个入口，浅色与深色外观跟随系统。
 
 ## 首次连接
 
-本地包名为 `com.mobileclaude.app.lab`，桌面名称为 Claude Link Lab。可以与原版并存。由于应用存储隔离，需要重新添加服务器。填写同一个 SSH 用户和服务器，即可访问该用户原有的 Codex 历史和实验文件。手机上的旧草稿不会自动迁入。
+[GitHub Releases](https://github.com/guiyanghai183/claude-link-android/releases/latest) 提供正式版 APK 和 Windows 配套工具。已安装正式版的用户可以在应用内检查更新。桌面对话也可在未连接 SSH 时从“服务器”页打开。
 
-首次登录后用手机密钥连接。应用比对并同步内置的 Python 服务，服务仅监听服务器回环地址，通过 SSH 隧道访问。新版与旧版共用同一用户的桥接服务，交替连接可能切换服务版本。如果曲线接口失效，请从 Lab 断开并重新连接。
+本地测试包名为 `com.mobileclaude.app.lab`，桌面名称为 Claude Link Lab。可以与原版并存。由于应用存储隔离，需要重新添加服务器。填写同一个 SSH 用户和服务器，即可访问该用户原有的 Codex 历史和实验文件。手机上的旧草稿不会自动迁入。
+
+首次登录后用手机密钥连接。应用比对并同步内置的 Python 服务，服务仅监听服务器回环地址，通过 SSH 隧道访问。新版与旧版共用同一用户的桥接服务，交替连接可能切换服务版本。如果曲线接口失效，请用新版断开并重新连接。
 
 ## 日常操作
 

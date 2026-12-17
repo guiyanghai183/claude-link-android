@@ -9,6 +9,11 @@ permissions:
   contents: read
 
 jobs:
+  desktop:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/desktop.yml
+
   test-and-build:
     runs-on: ubuntu-latest
     steps:

@@ -190,6 +190,7 @@ fun ClaudeLinkApp(viewModel: AppViewModel) {
     if (viewModel.remoteFilePreview != null) {
         RemoteFilePreviewSheet(viewModel)
     }
+    if (viewModel.desktopVisible) DesktopHistory(viewModel)
     UpdateDialog(viewModel)
 }
 
@@ -229,6 +230,7 @@ private fun ServerLanding(viewModel: AppViewModel) {
             contentPadding = androidx.compose.foundation.layout.PaddingValues(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            item { DesktopEntry { viewModel.desktopVisible = true } }
             if (viewModel.profiles.isEmpty()) {
                 item { EmptyServersCard { viewModel.addServerVisible = true } }
             }

@@ -13,7 +13,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  desktop:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/desktop.yml
+
   release:
+    needs: desktop
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -70,6 +76,12 @@ jobs:
           chmod +x gradlew
           ./gradlew :app:testDebugUnitTest :app:assembleRelease --no-daemon --console=plain -PGITHUB_REPOSITORY="$GITHUB_REPOSITORY"
 
+      - name: Download tested Windows companion
+        uses: actions/download-artifact@v8
+        with:
+          name: ClaudeLink-Windows
+          path: desktop-dist
+
       - name: Prepare release assets
         id: assets
         env:
@@ -84,14 +96,16 @@ jobs:
           fi
           APK_NAME="ClaudeLink-$TAG_NAME.apk"
           cp android/app/build/outputs/apk/release/app-release.apk "$APK_NAME"
+          cp desktop-dist/ClaudeLink-Desktop.exe ClaudeLink-Desktop.exe
           SHA256=$(sha256sum "$APK_NAME" | awk '{print $1}')
           printf '%s  %s\n' "${SHA256^^}" "$APK_NAME" > SHA256SUMS.txt
+          sha256sum ClaudeLink-Desktop.exe >> SHA256SUMS.txt
           jq -n \
             --argjson versionCode "$VERSION_CODE" \
             --arg versionName "$VERSION_NAME" \
             --arg apkUrl "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG_NAME/$APK_NAME" \
             --arg sha256 "$SHA256" \
-            --arg releaseNotes "聚焦 Codex 新对话与历史续聊，提供独立的算力、训练曲线和实验结果页面。支持日志选指标、点按读数、视频播放和图片缩放。" \
+            --arg releaseNotes "新增桌面对话，可通过局域网或 VPN 扫码连接 Windows 工具。支持查看 Codex 本机消息、搜索 ChatGPT 对话、打开原链接和阅读导出记录。" \
             '{versionCode:$versionCode,versionName:$versionName,apkUrl:$apkUrl,sha256:$sha256,releaseNotes:$releaseNotes}' \
             > latest.json
           echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
@@ -113,9 +127,9 @@ jobs:
           APK_NAME: ${{ steps.assets.outputs.apk_name }}
         run: |
           gh release create "$GITHUB_REF_NAME" \
-            "$APK_NAME" SHA256SUMS.txt latest.json \
+            "$APK_NAME" ClaudeLink-Desktop.exe SHA256SUMS.txt latest.json \
             --title "Claude Link $GITHUB_REF_NAME" \
-            --generate-notes \
+            --notes-file desktop/RELEASE.md \
             --verify-tag
 
       - name: Remove signing key

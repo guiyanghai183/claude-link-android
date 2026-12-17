@@ -132,7 +132,9 @@ internal fun HistorySheet(vm: AppViewModel) {
                 Text("历史对话", fontWeight = FontWeight.Bold, fontSize = 25.sp, modifier = Modifier.weight(1f))
                 TextButton(onClick = vm::dismissCliSessionPicker) { Text("完成") }
             }
-            SearchBarField(query, "搜索对话、目录或会话编号") { query = it }
+            DesktopEntry { vm.dismissCliSessionPicker(); vm.desktopVisible = true }
+            Spacer(Modifier.height(10.dp))
+            SearchBarField(query, "搜索服务器对话、目录或会话编号") { query = it }
             if (windows.size >= 6) Text("窗口已满，关闭一个窗口后可恢复其他对话。", color = c.onSurfaceVariant,
                 fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 24.dp)) {
