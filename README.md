@@ -1,6 +1,6 @@
-# Claude Link 0.4.1
+# Claude Link 0.4.2
 
-新增[桌面对话](desktop/README.md)。手机通过局域网或可访问电脑的 VPN 扫码配对，可以浏览 ChatGPT 标题、打开原对话、读取可用的 Codex 本机消息。支持手动载入 ChatGPT 导出记录。
+[桌面对话](desktop/README.md) 现支持在 Claude Link 内直接继续电脑上的 Codex 原线程。使用新版 Windows 工具，勾选允许手机发送消息并重新配对。默认保持只读。手机通过局域网或可访问电脑的 VPN 扫码配对，可以浏览 ChatGPT 标题、打开原对话、读取可用的 Codex 本机消息。支持手动载入 ChatGPT 导出记录。
 
 Android 客户端通过 SSH 连接 Linux 服务器。底栏提供 Codex、算力、曲线、结果和服务器五个入口，浅色与深色外观跟随系统。
 

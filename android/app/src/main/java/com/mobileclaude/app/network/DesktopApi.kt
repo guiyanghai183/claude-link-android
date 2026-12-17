@@ -67,7 +67,7 @@ internal class DesktopPair private constructor(val host: String, val port: Int, 
         SSLContext.getInstance("TLS").apply { init(null,arrayOf(trust),null) }
     }
 
-    private fun request(path: String): JSONObject {
+    private fun request(path: String, body: JSONObject? = null): JSONObject {
         val conn = open(URL("https://$host:$port$path"))
         try {
             conn.sslSocketFactory = context.socketFactory
@@ -77,10 +77,25 @@ internal class DesktopPair private constructor(val host: String, val port: Int, 
             conn.connectTimeout = 10000
             conn.readTimeout = 25000
             conn.setRequestProperty("Authorization","Bearer $secret")
+            if (body != null) {
+                val bytes = body.toString().toByteArray(Charsets.UTF_8)
+                conn.doOutput = true
+                conn.setFixedLengthStreamingMode(bytes.size)
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.outputStream.use { it.write(bytes) }
+            }
             when (conn.responseCode) {
                 200 -> Unit
                 401 -> throw IOException("配对已过期，请在电脑上重新开启配对")
-                404 -> throw IOException("对话已不可用，请刷新列表")
+                403 -> throw DesktopRejected("电脑没有开放续聊权限，请重新配对")
+                404 -> throw DesktopRejected("对话已不可用，请刷新列表")
+                400 -> throw DesktopRejected("消息无效或太长")
+                409 -> {
+                    val message = runCatching {
+                        conn.errorStream.bufferedReader().use { JSONObject(it.readText()).getString("error") }
+                    }.getOrNull()
+                    throw DesktopRejected(message ?: "当前无法提交，请刷新对话")
+                }
                 else -> throw IOException("电脑暂时无法读取这条记录")
             }
             val out = ByteArrayOutputStream()
@@ -97,6 +112,20 @@ internal class DesktopPair private constructor(val host: String, val port: Int, 
         } finally { conn.disconnect() }
     }
 
+    fun turn(thread: DesktopThread, action: String, key: String? = null, text: String? = null): DesktopTurn {
+        require(thread.kind == "codex" && uuidPattern.matches(thread.id))
+        require(action in setOf("status", "stop", "send"))
+        val body = if (action == "status") null else JSONObject().apply {
+            require(key != null && uuidPattern.matches(key))
+            put("requestId", key)
+            if (action == "send") {
+                require(!text.isNullOrBlank() && text.length <= 16000)
+                put("text", text)
+            }
+        }
+        return DesktopTurn.read(request("/codex/" + thread.id + "/" + action, body))
+    }
+
     fun index() = DesktopIndex.read(request("/threads"))
     fun messages(thread: DesktopThread, offset: Int): DesktopPage {
         require(thread.kind in setOf("codex", "chatgpt") && uuidPattern.matches(thread.id) && offset in 0..2999)
@@ -111,7 +140,7 @@ internal data class DesktopThread(val kind: String,val id: String,val title: Str
     }
 }
 
-internal data class DesktopIndex(val threads: List<DesktopThread>,val notes: String) {
+internal data class DesktopIndex(val threads: List<DesktopThread>,val notes: String,val codexChat: Boolean) {
     companion object {
         fun read(json: JSONObject): DesktopIndex {
             val arr = json.getJSONArray("threads")
@@ -126,7 +155,7 @@ internal data class DesktopIndex(val threads: List<DesktopThread>,val notes: Str
             }
             val notes = json.optJSONArray("notes")
             return DesktopIndex(rows.distinctBy { it.kind + it.id },
-                (0 until (notes?.length() ?: 0)).joinToString("\n") { notes!!.getString(it) })
+                (0 until (notes?.length() ?: 0)).joinToString("\n") { notes!!.getString(it) }, json.optBoolean("codexChat",false))
         }
     }
 }
@@ -141,6 +170,24 @@ internal data class DesktopPage(val messages: List<DesktopMessage>, val next: In
                 val role = row.getString("role")
                 if (role == "assistant" || role == "user") DesktopMessage(role,row.getString("text")) else null
             }, json.optInt("next",-1).takeIf { it in 1..2999 })
+        }
+    }
+}
+
+internal class DesktopRejected(message: String) : IOException(message)
+
+internal data class DesktopTurn(val status: String, val key: String, val prompt: String,
+                                val text: String, val detail: String) {
+    val active get() = status == "running"
+
+    companion object {
+        fun read(json: JSONObject): DesktopTurn {
+            val status = json.getString("status")
+            require(status in setOf("idle","running","completed","stopped","failed"))
+            val id = json.optString("requestId","")
+            require(status == "idle" || uuidPattern.matches(id))
+            return DesktopTurn(status,id,json.optString("prompt",""),json.optString("text",""),
+                json.optString("detail",""))
         }
     }
 }

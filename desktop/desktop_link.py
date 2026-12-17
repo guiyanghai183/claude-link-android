@@ -1,4 +1,4 @@
-"""Temporary, read-only, QR-paired Claude Link desktop companion."""
+"""Temporary, QR-paired Claude Link desktop companion."""
 import datetime as dt
 import ipaddress
 import json
@@ -20,6 +20,7 @@ from cryptography.x509.oid import NameOID
 
 from history import Catalog, UUID
 from chat_export import load_export
+from codex_chat import TurnHub, ChatError, find_codex
 
 LAN = [ipaddress.ip_network(prefix) for prefix in ("192.168.0.0/16","172.16.0.0/12","10.0.0.0/8","100.64.0.0/10")]
 DEFAULT_PORT = 18766
@@ -61,11 +62,12 @@ class DesktopServer(ThreadingHTTPServer):
     allow_reuse_address = False
     daemon_threads = True
 
-    def __init__(self, host, catalog, sources, port=0):
+    def __init__(self, host, catalog, sources, port=0, chat=None):
         ip = ipaddress.ip_address(host)
         if not (ip.is_loopback or valid_address(host)):
             raise ValueError("请选择局域网 IPv4 地址")
         self.catalog, self.sources = catalog, sources
+        self.chat = chat if 'codex' in sources else None
         self.lock = threading.Lock()
         self.ticket = secrets.token_hex(32)
         self.access = None
@@ -87,6 +89,8 @@ class DesktopServer(ThreadingHTTPServer):
         with self.lock:
             self.ticket = self.access = None
             self.expires = 0
+        if self.chat:
+            self.chat.close()
         self.shutdown()
         self.server_close()
 
@@ -119,11 +123,37 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"access":server.access})
         try:
             if self.path == "/threads":
-                return self.reply(200, server.catalog.index(server.sources))
+                result = server.catalog.index(server.sources)
+                result["codexChat"] = server.chat is not None
+                return self.reply(200, result)
+            action = re.fullmatch(r"/codex/([0-9a-f-]{36})/(send|status|stop)", self.path)
+            if action and UUID.fullmatch(action[1]):
+                if not server.chat:
+                    return self.reply(403, {})
+                length = int(self.headers.get("Content-Length", 0))
+                if not 0 <= length <= 68000 or self.headers.get("Transfer-Encoding"):
+                    return self.reply(400,{})
+                body = json.loads(self.rfile.read(length)) if length else {}
+                if not isinstance(body,dict):
+                    return self.reply(400,{})
+                if action[1] not in server.catalog.local():
+                    return self.reply(404,{})
+                owner = server.catalog.accounts["codex"][1]
+                with server.lock:
+                    if not server.access or time.monotonic() >= server.expires:
+                        return self.reply(401,{})
+                    result = server.chat.handle(action[2], action[1], body, owner)
+                return self.reply(200,result)
             m = re.fullmatch(r"/(codex|chatgpt)/([0-9a-f-]{36})/([0-9]{1,4})", self.path)
             if m and m[1] in server.sources and UUID.fullmatch(m[2]):
                 return self.reply(200, server.catalog.messages(m[2], int(m[3]), m[1]))
             self.reply(404, {})
+        except ChatError as e:
+            self.reply(409, {"error": str(e)})
+        except PermissionError:
+            self.reply(403, {})
+        except (ValueError,TypeError):
+            self.reply(400,{})
         except KeyError:
             self.reply(404, {})
         except Exception:
@@ -165,6 +195,11 @@ def main():
         box = tk.Checkbutton(panel,text=text,variable=choices[kind],bg="white",font=("Microsoft YaHei UI",10))
         box.pack(anchor="w")
         checks.append(box)
+    allow_chat = tk.BooleanVar(value=False)
+    chat_box = tk.Checkbutton(panel, text="允许已配对手机在本机 Codex 原对话中发送消息",
+                              variable=allow_chat, bg="white", font=("Microsoft YaHei UI",10))
+    chat_box.pack(anchor="w")
+    checks.append(chat_box)
     catalog = Catalog(Path.home()/".codex")
     def choose_export():
         if catalog.export:
@@ -191,6 +226,7 @@ def main():
         nonlocal link
         if link:
             link.stop()
+        allow_chat.set(False)
         link = None
         canvas.delete("all")
         for w in [host,*checks]:
@@ -205,11 +241,24 @@ def main():
         sources = {k for k,v in choices.items() if v.get()}
         if not sources:
             return messagebox.showinfo("选择来源","请至少选择一种记录。")
+        chat = None
+        if allow_chat.get():
+            if "codex" not in sources:
+                return messagebox.showinfo("选择来源","请同时勾选 Codex 对话。")
+            if not messagebox.askokcancel("允许手机续聊？",
+                    "配对手机可以向本机可用的 Codex 原会话发送消息，使用电脑登录账号的额度。"
+                    "Codex 以只读沙箱启动，可能读取电脑文件、调用已配置的工具。"
+                    "需要额外授权的请求会被拒绝。只向自己的手机展示配对码。"):
+                return
+            try:
+                chat = TurnHub(find_codex())
+            except ChatError as e:
+                return messagebox.showerror("Codex 不可用",str(e))
         try:
             address = host.get().strip()
             if not valid_address(address):
                 raise ValueError
-            link = DesktopServer(address, catalog, sources, parse_port(port.get().strip()))
+            link = DesktopServer(address, catalog, sources, parse_port(port.get().strip()), chat=chat)
         except (ValueError,OSError):
             return messagebox.showerror("无法连接","请选择本机的内网或 VPN IPv4 地址，确认端口在 1024 到 65535 之间且未被占用。")
         threading.Thread(target=link.serve_forever,daemon=True).start()
@@ -236,7 +285,7 @@ def main():
             return
         if link.access:
             canvas.delete("all")
-            canvas.create_text(150,150,text="手机已连接",fill="#007aff",font=("Microsoft YaHei UI",18,"bold"))
+            canvas.create_text(150,150,text="已连接 · 可续聊" if link.chat else "已连接 · 只读",fill="#007aff",font=("Microsoft YaHei UI",18,"bold"))
             status.configure(text=f"剩余 {seconds//60} 分钟。关闭窗口即停止共享。")
         else:
             status.configure(text=f"在手机「桌面对话」扫码，{seconds} 秒内有效。")
@@ -253,6 +302,7 @@ if __name__ == "__main__":
     if "--self-test" in sys.argv:
         import tkinter as tk
         import zstandard
+        from codex_chat import AppServer
         window = tk.Tk()
         window.withdraw()
         server = DesktopServer("127.0.0.1",Catalog(Path.cwd()),set())

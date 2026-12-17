@@ -72,6 +72,7 @@ internal fun DesktopHistory(vm: AppViewModel) {
     var index by remember { mutableStateOf<DesktopIndex?>(null) }
     var thread by remember { mutableStateOf<DesktopThread?>(null) }
     var messages by remember { mutableStateOf<List<DesktopMessage>>(emptyList()) }
+    var live by remember(thread?.id) { mutableStateOf<DesktopTurn?>(null) }
     var offset by remember { mutableIntStateOf(0) }
     var next by remember { mutableStateOf<Int?>(null) }
     var reload by remember { mutableIntStateOf(0) }
@@ -192,7 +193,7 @@ internal fun DesktopHistory(vm: AppViewModel) {
                         }
                     }
                     index?.notes?.takeIf { it.isNotBlank() }?.let { Text(it,fontSize = 12.sp,color = colors.onSurfaceVariant) }
-                    Text("带 ↗ 的条目在 ChatGPT 打开，其他条目在此查看。",color = colors.onSurfaceVariant,fontSize = 12.sp)
+                    Text(if (index?.codexChat == true) "Codex 可在此续聊。带 ↗ 的条目在 ChatGPT 打开。" else "带 ↗ 的条目在 ChatGPT 打开，其他条目在此查看。",color = colors.onSurfaceVariant,fontSize = 12.sp)
                     if (rows.isEmpty() && !busy && error == null) Text("没有匹配的对话",Modifier.padding(14.dp))
                     LazyColumn(Modifier.weight(1f),state = listState,contentPadding = PaddingValues(vertical = 12.dp)) {
                         itemsIndexed(rows,key = { _,t -> t.kind + t.id }) { i,t ->
@@ -201,7 +202,7 @@ internal fun DesktopHistory(vm: AppViewModel) {
                             }) {
                                 Column(Modifier.weight(1f)) {
                                     Text(t.title,fontSize = 16.sp,fontWeight = FontWeight.Medium,maxLines = 2,overflow = TextOverflow.Ellipsis)
-                                    Text((if (t.kind=="chatgpt") (if (t.readable) "ChatGPT · 导出记录" else "ChatGPT ↗") else "Codex") + "  ·  " +
+                                    Text((if (t.kind=="chatgpt") (if (t.readable) "ChatGPT · 导出记录" else "ChatGPT ↗") else if (index?.codexChat == true) "Codex · 可续聊" else "Codex") + "  ·  " +
                                         formatCliSessionTime(t.updated),color = colors.onSurfaceVariant,fontSize = 12.sp)
                                 }
                             }
@@ -210,10 +211,16 @@ internal fun DesktopHistory(vm: AppViewModel) {
                 }
             } else {
                 if (selected.kind == "chatgpt") TextButton({ openCloud(selected) }) { Text("在 ChatGPT 中继续 ↗") }
-                if (messages.isEmpty() && !busy && error == null) Text("这台电脑仅保留了对话索引，暂时没有可显示的正文。")
+                val canSend = selected.kind == "codex" && index?.codexChat == true && pair != null
+                val visible = remember(messages,live) { withLiveMessages(messages,live) }
+                if (visible.isEmpty() && !busy && error == null) Text("暂时没有可显示的历史正文。")
+                if (selected.kind == "codex" && !canSend) {
+                    Text("只读连接。要发消息，请在新版电脑工具中勾选允许续聊，重新开启配对并扫码。",
+                        fontSize = 12.sp, color = colors.onSurfaceVariant, modifier = Modifier.padding(vertical = 6.dp))
+                }
                 LazyColumn(Modifier.weight(1f),state = messagesState,reverseLayout = true,
                     contentPadding = PaddingValues(vertical = 12.dp),verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    itemsIndexed(messages.asReversed(), key = { i,_ -> i }) { _, message ->
+                    itemsIndexed(visible.asReversed(), key = { i,_ -> i }) { _, message ->
                         val mine = message.role == "user"
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
                             Surface(shape = RoundedCornerShape(18.dp),color = if (mine) colors.primaryContainer else colors.surface,
@@ -228,6 +235,13 @@ internal fun DesktopHistory(vm: AppViewModel) {
                     next?.let { earlier -> item {
                         TextButton({ offset = earlier; reload++ }, enabled = !busy) { Text("加载更早消息") }
                     } }
+                }
+                if (canSend) key(selected.id) {
+                    DesktopComposer(pair!!,selected,messages,messagesState,live,
+                        show = { live = it },onCompleted = {
+                            offset = 0
+                            reload++
+                        })
                 }
             }
         }
