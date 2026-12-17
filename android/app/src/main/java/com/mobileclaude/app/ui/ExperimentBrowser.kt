@@ -249,36 +249,40 @@ private fun MetricGrid(vm: AppViewModel, all: List<Metric>, selected: Metric, sc
     val metrics = if (section == "常用") all.take(6) else all.filter { group(it) == section }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Choices(labels,section) { section = it }
-        for (row in metrics.chunked(2)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                for (m in row) {
-                    val active = m.name == selected.name
-                    val ink = if (group(m) == "评估") androidx.compose.ui.graphics.Color(0xFF159B77) else c.primary
-                    Surface(onClick = { vm.labMetric = m.name; scrollUp() },
-                        modifier = Modifier.weight(1f), color = c.surface,
-                        shape = RoundedCornerShape(16.dp),
-                        border = if (active) BorderStroke(1.dp,c.primary) else null) {
-                        Column(Modifier.padding(12.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(m.name,fontSize = 12.sp, lineHeight = 16.sp,maxLines = 3,overflow = TextOverflow.Ellipsis)
-                            Text(m.points.last().y.label(),fontWeight = FontWeight.Bold,fontSize = 17.sp)
-                            val points = m.points
-                            val lo = points.minOf { it.y }
-                            val hi = points.maxOf { it.y }
-                            Canvas(Modifier.fillMaxWidth().height(43.dp)) {
-                                val path = Path()
-                                for ((i,p) in points.withIndex()) {
-                                    val x = if (points.size == 1) size.width / 2 else size.width *
-                                        ((p.x - points.first().x) / (points.last().x - points.first().x)).toFloat()
-                                    val y = if (lo == hi) size.height/2 else size.height * ((hi - p.y)/(hi-lo)).toFloat()
-                                    if (i == 0) path.moveTo(x,y) else path.lineTo(x,y)
-                                    if (i == points.lastIndex) drawCircle(ink,3.dp.toPx(),Offset(x,y))
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val columns = metricColumns(maxWidth.value, androidx.compose.ui.platform.LocalDensity.current.fontScale)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                for (row in metrics.chunked(columns)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        for (m in row) {
+                            val active = m.name == selected.name
+                            val ink = if (group(m) == "评估") androidx.compose.ui.graphics.Color(0xFF159B77) else c.primary
+                            Surface(onClick = { vm.labMetric = m.name; scrollUp() },
+                                modifier = Modifier.weight(1f), color = c.surface,
+                                shape = RoundedCornerShape(16.dp),
+                                border = if (active) BorderStroke(1.dp,c.primary) else null) {
+                                Column(Modifier.padding(12.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(m.name,fontSize = 12.sp, lineHeight = 16.sp,maxLines = 3,overflow = TextOverflow.Ellipsis)
+                                    Text(m.points.last().y.label(),fontWeight = FontWeight.Bold,fontSize = 17.sp)
+                                    val points = m.points
+                                    val lo = points.minOf { it.y }
+                                    val hi = points.maxOf { it.y }
+                                    Canvas(Modifier.fillMaxWidth().height(43.dp)) {
+                                        val path = Path()
+                                        for ((i,p) in points.withIndex()) {
+                                            val x = size.width * ratioOf(p.x,points.first().x,points.last().x)
+                                            val y = size.height * (1f-ratioOf(p.y,lo,hi))
+                                            if (i == 0) path.moveTo(x,y) else path.lineTo(x,y)
+                                            if (i == points.lastIndex) drawCircle(ink,3.dp.toPx(),Offset(x,y))
+                                        }
+                                        drawPath(path,ink,style = Stroke(1.7.dp.toPx()))
+                                    }
                                 }
-                                drawPath(path,ink,style = Stroke(1.7.dp.toPx()))
                             }
                         }
+                        repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
-                if (row.size == 1) Spacer(Modifier.weight(1f))
             }
         }
     }

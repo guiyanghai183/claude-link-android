@@ -22,8 +22,8 @@ android {
         manifestPlaceholders["appLabel"] = "Claude Link"
         minSdk = 26
         targetSdk = 36
-        versionCode = 48
-        versionName = "0.4.5"
+        versionCode = 49
+        versionName = "0.4.6"
         buildConfigField("String", "GITHUB_REPOSITORY", "\"${githubRepository.get()}\"")
     }
 

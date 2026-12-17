@@ -1,4 +1,8 @@
-## Android 0.4.5
+## Android 0.4.6
+
+手机曲线适配窄屏、横屏和系统大字号。打开曲线后点“全屏”，单指横向拖动读数，双指缩放或平移。用箭头精确选择相邻采样点，点“全程”恢复。放大只查看已有采样点，不补造数据。
+
+### 实验浏览
 
 - 曲线页按实验、任务和种子组织。切换训练和评估指标，滑动曲线读取数值，跳到最近的评估步。
 - 结果页支持按迭代切换视频、查看评分、搜索文本样本、对比同题早期回答，以及查看参考答案和工具输出。
@@ -6,4 +10,4 @@
 
 安装后请重新连接 SSH 服务器，同步应用内置的读取程序。无需更新 Windows 工具或重新配对。Windows 工具未做代码签名。安装文件校验值见 SHA256SUMS.txt。
 
-[实验目录与格式说明](https://github.com/guiyanghai183/claude-link-android/blob/v0.4.5/docs/EXPERIMENTS.md)
+[实验目录与格式说明](https://github.com/guiyanghai183/claude-link-android/blob/v0.4.6/docs/EXPERIMENTS.md)

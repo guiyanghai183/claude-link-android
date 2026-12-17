@@ -105,7 +105,7 @@ jobs:
             --arg versionName "$VERSION_NAME" \
             --arg apkUrl "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG_NAME/$APK_NAME" \
             --arg sha256 "$SHA256" \
-            --arg releaseNotes "曲线和结果按实验分组。可从训练步跳转到策略回放或推理样本，对照同题回答并查看评估指标。更新后重新连接 SSH 服务器即可。" \
+            --arg releaseNotes "手机曲线支持全屏、双指缩放和平移、单指读数及逐点查看。刻度和指标卡片适配窄屏、横屏与大字号。连接服务器后可查看 W&B 指标、评估视频及同题回答。" \
             '{versionCode:$versionCode,versionName:$versionName,apkUrl:$apkUrl,sha256:$sha256,releaseNotes:$releaseNotes}' \
             > latest.json
           echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
