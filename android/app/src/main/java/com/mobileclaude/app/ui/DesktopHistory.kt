@@ -235,7 +235,11 @@ internal fun DesktopHistory(vm: AppViewModel) {
                                 modifier = Modifier.fillMaxWidth(if (mine) .88f else .97f)) {
                                 Column(Modifier.padding(14.dp)) {
                                     Text(if (mine) "你" else if (selected.kind == "chatgpt") "ChatGPT" else "Codex",fontSize = 12.sp,fontWeight = FontWeight.Bold)
-                                    SelectionContainer { Text(message.text,fontSize = 15.sp,lineHeight = 23.sp) }
+                                    if (mine) {
+                                        SelectionContainer { Text(message.text,fontSize = 15.sp,lineHeight = 23.sp) }
+                                    } else {
+                                        ReplyMarkdown(message.text)
+                                    }
                                 }
                             }
                         }

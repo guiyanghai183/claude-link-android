@@ -191,7 +191,11 @@ fun ClaudeLinkApp(viewModel: AppViewModel) {
         RemoteFilePreviewSheet(viewModel)
     }
     if (viewModel.desktopVisible) DesktopHistory(viewModel)
-    UpdateDialog(viewModel)
+    LifecycleStartEffect(viewModel) {
+        viewModel.observeUpdateProgress(true)
+        onStopOrDispose { viewModel.observeUpdateProgress(false) }
+    }
+    if (!viewModel.updateDialogHidden) UpdateDialog(viewModel)
 }
 
 @Composable
@@ -278,9 +282,7 @@ private fun UpdateSettingsCard(viewModel: AppViewModel) {
                 }
                 when (state) {
                     UpdateState.Checking -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                    is UpdateState.Downloading -> state.percent?.let {
-                        Text("$it%", color = AppleBlue, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                    }
+                    is UpdateState.Downloading -> TextButton(onClick = viewModel::cancelDownload) { Text("取消") }
                     is UpdateState.Available -> TextButton(onClick = viewModel::downloadUpdate) { Text("更新") }
                     is UpdateState.Ready -> TextButton(onClick = viewModel::installUpdate) { Text("安装") }
                     else -> TextButton(onClick = { viewModel.checkForUpdates() }) { Text("检查") }
@@ -309,15 +311,15 @@ private fun UpdateDialog(viewModel: AppViewModel) {
                     }
                 }
             },
-            confirmButton = { Button(onClick = viewModel::downloadUpdate) { Text("下载并安装") } },
+            confirmButton = { Button(onClick = viewModel::downloadUpdate) { Text("下载更新") } },
             dismissButton = { TextButton(onClick = viewModel::dismissUpdate) { Text("稍后") } },
         )
         is UpdateState.Downloading -> AlertDialog(
-            onDismissRequest = {},
+            onDismissRequest = viewModel::dismissUpdate,
             title = { Text("正在下载更新") },
             text = {
                 Column {
-                    Text("版本 ${state.update.versionName}")
+                    Text("版本 ${state.update.versionName} · 可熄屏或切换应用，返回后确认安装。")
                     Spacer(Modifier.height(12.dp))
                     UpdateDownloadProgressBar(state)
                     Spacer(Modifier.height(8.dp))
@@ -328,12 +330,13 @@ private fun UpdateDialog(viewModel: AppViewModel) {
                     )
                 }
             },
-            confirmButton = {},
+            confirmButton = { TextButton(onClick = viewModel::dismissUpdate) { Text("后台下载") } },
+            dismissButton = { TextButton(onClick = viewModel::cancelDownload) { Text("取消下载") } },
         )
         is UpdateState.Ready -> AlertDialog(
             onDismissRequest = viewModel::dismissUpdate,
             title = { Text("更新包已就绪") },
-            text = { Text("如果系统要求，请先允许 Claude Link 安装未知应用，然后返回继续安装。") },
+            text = { Text("版本 ${state.update.versionName} 已通过 SHA-256 校验。若系统提示授权，请允许安装后返回继续。") },
             confirmButton = { Button(onClick = viewModel::installUpdate) { Text("继续安装") } },
             dismissButton = { TextButton(onClick = viewModel::dismissUpdate) { Text("稍后") } },
         )
@@ -366,11 +369,12 @@ private fun UpdateDownloadProgressBar(state: UpdateState.Downloading) {
 
 private fun UpdateState.Downloading.downloadProgressText(): String {
     val downloaded = downloadedBytes.coerceAtLeast(0L).remoteFileSize()
+    if (waiting) return "等待系统调度或网络恢复 · 已下载 $downloaded"
     val total = totalBytes?.takeIf { it > 0L }?.remoteFileSize()
     return if (total != null) {
-        "正在下载并校验 ${update.versionName} · $downloaded / $total · ${percent ?: 0}%"
+        "正在下载 ${update.versionName} · $downloaded / $total · ${percent ?: 0}%"
     } else {
-        "正在下载并校验 ${update.versionName} · 已下载 $downloaded"
+        "正在下载 ${update.versionName} · 已下载 $downloaded"
     }
 }
 

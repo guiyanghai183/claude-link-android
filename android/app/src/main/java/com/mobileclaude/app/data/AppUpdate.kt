@@ -17,6 +17,7 @@ sealed interface UpdateState {
         val update: AppUpdate,
         val downloadedBytes: Long = 0L,
         val totalBytes: Long? = null,
+        val waiting: Boolean = false,
     ) : UpdateState {
         val progress: Float?
             get() = totalBytes

@@ -22,8 +22,8 @@ android {
         manifestPlaceholders["appLabel"] = "Claude Link"
         minSdk = 26
         targetSdk = 36
-        versionCode = 46
-        versionName = "0.4.3"
+        versionCode = 47
+        versionName = "0.4.4"
         buildConfigField("String", "GITHUB_REPOSITORY", "\"${githubRepository.get()}\"")
     }
 
@@ -90,6 +90,10 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("com.github.mwiede:jsch:2.28.0")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    val commonMark = "0.33.0"
+    implementation("org.commonmark:commonmark:$commonMark")
+    implementation("org.commonmark:commonmark-ext-gfm-tables:$commonMark")
+    implementation("org.commonmark:commonmark-ext-gfm-strikethrough:$commonMark")
     val media3Version = "1.10.1"
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-exoplayer-dash:$media3Version")

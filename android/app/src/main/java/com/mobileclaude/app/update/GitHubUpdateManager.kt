@@ -13,7 +13,6 @@ import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
-import java.security.MessageDigest
 
 class GitHubUpdateManager(private val context: Context) {
     fun isConfigured(): Boolean = REPOSITORY_PATTERN.matches(BuildConfig.GITHUB_REPOSITORY)
@@ -53,76 +52,15 @@ class GitHubUpdateManager(private val context: Context) {
         return update.takeIf { it.versionCode > BuildConfig.VERSION_CODE }
     }
 
-    suspend fun download(
-        update: AppUpdate,
-        onProgress: suspend (downloadedBytes: Long, totalBytes: Long?) -> Unit = { _, _ -> },
-    ): File {
-        val directory = context.getExternalFilesDir("updates")
-            ?: throw IOException("无法创建更新目录")
-        directory.mkdirs()
-        directory.listFiles()?.forEach { file ->
-            if (file.isFile && file.name != "ClaudeLink-${update.versionName}.apk") file.delete()
-        }
-        val target = File(directory, "ClaudeLink-${update.versionName}.apk")
-        val partial = File(directory, "${target.name}.part")
-        partial.delete()
-        val digest = MessageDigest.getInstance("SHA-256")
-        val connection = openGet(update.apkUrl)
-        try {
-            if (connection.responseCode !in 200..299) {
-                throw IOException("更新下载失败（${connection.responseCode}）")
-            }
-            val length = connection.contentLengthLong
-            if (length > MAX_APK_BYTES) throw IOException("更新包超过大小限制")
-            val totalBytes = length.takeIf { it > 0L }
-            onProgress(0L, totalBytes)
-            connection.inputStream.use { input ->
-                partial.outputStream().buffered().use { output ->
-                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                    var total = 0L
-                    var lastReportedBytes = 0L
-                    var lastReportedPercent = -1
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        total += count
-                        if (total > MAX_APK_BYTES) throw IOException("更新包超过大小限制")
-                        digest.update(buffer, 0, count)
-                        output.write(buffer, 0, count)
-                        val currentPercent = totalBytes?.let { expected ->
-                            (total.toDouble() / expected.toDouble() * 100.0).toInt().coerceIn(0, 100)
-                        }
-                        val shouldReport = if (currentPercent != null) {
-                            currentPercent > lastReportedPercent
-                        } else {
-                            total - lastReportedBytes >= PROGRESS_REPORT_INTERVAL_BYTES
-                        }
-                        if (shouldReport) {
-                            onProgress(total, totalBytes)
-                            lastReportedBytes = total
-                            if (currentPercent != null) lastReportedPercent = currentPercent
-                        }
-                    }
-                    onProgress(total, totalBytes)
+    internal val transfer by lazy {
+        val prefs = context.getSharedPreferences("app-updates", Context.MODE_PRIVATE)
+        UpdateTransfer(AndroidDownloads(context), File(context.filesDir, "updates"),
+            read = { prefs.getString("transfer", null) },
+            write = { value ->
+                if (!prefs.edit().putString("transfer", value).commit()) {
+                    throw IOException("无法保存更新下载进度")
                 }
-            }
-        } catch (error: Throwable) {
-            partial.delete()
-            throw error
-        } finally {
-            connection.disconnect()
-        }
-        val actual = digest.digest().joinToString("") { "%02x".format(it) }
-        if (!actual.equals(update.sha256, ignoreCase = true)) {
-            partial.delete()
-            throw IOException("更新包 SHA-256 校验失败，已停止安装")
-        }
-        if (target.exists()) target.delete()
-        if (!partial.renameTo(target)) {
-            partial.copyTo(target, overwrite = true)
-            partial.delete()
-        }
-        return target
+            })
     }
 
     fun launchInstaller(apk: File): InstallLaunchResult {
@@ -179,8 +117,6 @@ class GitHubUpdateManager(private val context: Context) {
     companion object {
         private const val MAX_REDIRECTS = 6
         private const val MAX_MANIFEST_BYTES = 512 * 1024
-        private const val MAX_APK_BYTES = 250L * 1024 * 1024
-        private const val PROGRESS_REPORT_INTERVAL_BYTES = 512L * 1024
         private val REPOSITORY_PATTERN = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
         private val SHA256_PATTERN = Regex("^[a-fA-F0-9]{64}$")
     }

@@ -43,6 +43,9 @@ import com.mobileclaude.app.terminal.TerminalTextBuffer
 import com.mobileclaude.app.terminal.CodexTerminalBuffer
 import com.mobileclaude.app.update.GitHubUpdateManager
 import com.mobileclaude.app.update.InstallLaunchResult
+import com.mobileclaude.app.update.UpdateTicket
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -69,6 +72,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val vault = CredentialVault(application)
     private val tunnel = SshTunnelManager(application, profileRepository, vault)
     private val updateManager = GitHubUpdateManager(application)
+    private val updateScreenActive = MutableStateFlow(false)
+    private var cancelRequested = false
+    var updateDialogHidden by mutableStateOf(false)
+        private set
     private var api: BridgeApi? = null
     private var pollJob: Job? = null
     private var chatLoadJob: Job? = null
@@ -210,7 +217,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             connectivityManager?.registerDefaultNetworkCallback(networkCallback)
             connectivityManager != null
         }.getOrDefault(false)
-        if (!BuildConfig.APPLICATION_ID.endsWith(".lab")) checkForUpdates(silent = true)
+        if (!BuildConfig.APPLICATION_ID.endsWith(".lab")) {
+            updateState = UpdateState.Checking
+            observeTransfer {
+                val ticket = withContext(Dispatchers.IO) { updateManager.transfer.restore(BuildConfig.VERSION_CODE) }
+                if (ticket == null) {
+                    updateState = UpdateState.Idle
+                    checkForUpdates(silent = true)
+                }
+                ticket
+            }
+        }
         restoreLastConnectedProfile()
     }
 
@@ -258,6 +275,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
+            updateDialogHidden = false
             updateState = UpdateState.Checking
             try {
                 val update = withContext(Dispatchers.IO) { updateManager.checkForUpdate() }
@@ -276,39 +294,52 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun downloadUpdate() {
-        val update = when (val state = updateState) {
-            is UpdateState.Available -> state.update
-            is UpdateState.Ready -> {
-                installUpdate()
-                return
-            }
-            else -> return
-        }
+    fun observeUpdateProgress(visible: Boolean) {
+        updateScreenActive.value = visible
+    }
+
+    private fun observeTransfer(begin: suspend () -> UpdateTicket?) {
+        cancelRequested = false
         viewModelScope.launch {
-            updateState = UpdateState.Downloading(update = update)
             try {
-                val apk = withContext(Dispatchers.IO) {
-                    updateManager.download(update) { downloadedBytes, totalBytes ->
-                        withContext(Dispatchers.Main.immediate) {
-                            if ((updateState as? UpdateState.Downloading)?.update == update) {
-                                updateState = UpdateState.Downloading(
-                                    update = update,
-                                    downloadedBytes = downloadedBytes,
-                                    totalBytes = totalBytes,
-                                )
-                            }
-                        }
+                val ticket = begin() ?: return@launch
+                updateState = UpdateState.Downloading(ticket.update)
+                while (isActive) {
+                    // Only the observer pauses. DownloadManager owns the transfer.
+                    updateScreenActive.first { it }
+                    if (cancelRequested) {
+                        withContext(Dispatchers.IO) { updateManager.transfer.discard(ticket) }
+                        updateState = UpdateState.Idle
+                        return@launch
                     }
+                    val next = withContext(Dispatchers.IO) { updateManager.transfer.poll(ticket) }
+                    if (cancelRequested) continue
+                    updateState = next
+                    if (next !is UpdateState.Downloading) {
+                        updateDialogHidden = false
+                        if (next is UpdateState.Error) errorMessage = next.message
+                        return@launch
+                    }
+                    delay(750)
                 }
-                updateState = UpdateState.Ready(update, apk.absolutePath)
-                installUpdate()
-            } catch (error: Throwable) {
-                if (error !is CancellationException) {
-                    updateState = UpdateState.Error(error.userMessage())
-                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                updateState = UpdateState.Error(e.userMessage())
+                errorMessage = e.userMessage()
             }
         }
+    }
+
+    fun cancelDownload() {
+        if (updateState is UpdateState.Downloading) cancelRequested = true
+    }
+
+    fun downloadUpdate() {
+        val update = (updateState as? UpdateState.Available)?.update ?: return
+        updateDialogHidden = false
+        updateState = UpdateState.Downloading(update)
+        observeTransfer { withContext(Dispatchers.IO) { updateManager.transfer.start(update) } }
     }
 
     fun installUpdate() {
@@ -326,7 +357,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissUpdate() {
-        if (updateState !is UpdateState.Downloading && updateState !is UpdateState.Checking) {
+        if (updateState is UpdateState.Downloading || updateState is UpdateState.Ready) {
+            updateDialogHidden = true
+        } else if (updateState !is UpdateState.Checking) {
             updateState = UpdateState.Idle
         }
     }
