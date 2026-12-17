@@ -106,3 +106,50 @@ class ExperimentTests(unittest.TestCase):
         body = bridge.experiment_run(self.root)
         self.assertEqual(len(body["videos"]),2)
         self.assertFalse(body["series"])
+
+    def test_writer_and_generic_discovery_accept_new_project(self):
+        from claude_link_run import RunRecorder
+        from unittest.mock import Mock
+        fake = Mock(id="demo", url="https://wandb.ai/team/example/runs/demo")
+        home = self.root.parent
+        cfg = home / ".config/claude-link/experiments.json"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text(json.dumps({"roots":[{"path":str(self.root),"layout":"projects"}]}))
+        run = self.root / "new-project" / "seed-7"
+        writer = RunRecorder(run,project="new-project",task="demo",seed=7,run=fake)
+        writer.metrics(25,{"train/loss":0.25})
+        writer.rollout(25,sample_id="x",prompt="input",response="output")
+        fake.log.assert_called_once_with(json.loads((run/"metrics.jsonl").read_text()))
+        with patch.object(bridge.Path,"home",return_value=home):
+            [found] = bridge.experiment_index()["runs"]
+            detail = bridge.experiment_run(Path(found["path"]))
+        self.assertEqual(found["project"],"new-project")
+        self.assertEqual(detail["metricSource"],"projection")
+        self.assertEqual(detail["samples"][0]["response"],"output")
+        self.assertEqual(detail["series"][0]["points"],[[25,.25]])
+        with self.assertRaises(FileExistsError):
+            RunRecorder(run,project="new-project",task="demo",seed=7)
+        with self.assertRaises(ValueError):
+            writer.metrics(26,{"train/loss":float("nan")})
+
+    def test_sdk_history_uses_custom_steps_and_falls_back_on_error(self):
+        from subprocess import CompletedProcess,TimeoutExpired
+        home = self.root.parent
+        link = home / ".config/claude-link/wandb-python"
+        link.parent.mkdir(parents=True)
+        link.touch()
+        self.write("metrics.jsonl",'{"step":99,"train/loss":2}')
+        self.write("wandb/run-fixture-abc/run-abc.wandb","test")
+        self.write("wandb/run-fixture-abc/files/media/videos/sample.mp4","video")
+        output = b'[99,{"train/loss":1},["media/videos/sample.mp4"]]\n'
+        with patch.object(bridge.Path,"home",return_value=home), patch.object(bridge.subprocess,"run") as proc:
+            proc.return_value = CompletedProcess([],0,stdout=output)
+            data = bridge.experiment_run(self.root)
+            self.assertEqual(data["metricSource"],"wandb")
+            self.assertEqual(data["series"][0]["points"],[[99,1]])
+            self.assertEqual(data["videos"][0]["step"],99)
+            proc.side_effect = TimeoutExpired([],14)
+            fallback = bridge.experiment_run(self.root)
+            self.assertEqual(fallback["metricSource"],"local")
+            self.assertEqual(fallback["series"][0]["points"],[[99,2]])
+            self.assertTrue(fallback["note"])

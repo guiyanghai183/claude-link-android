@@ -13,7 +13,7 @@ data class LabIndex(val runs: List<LabRun>, val note: String)
 data class RunClip(val step: Long, val path: String, val title: String, val stats: Map<String,String>)
 data class Rollout(val step: Long, val id: String, val kind: String, val prompt: String, val response: String,
                    val reference: String, val evidence: String, val scores: Map<String,String>)
-data class LabDetail(val curves: Curves, val clips: List<RunClip>, val samples: List<Rollout>, val wandb: String)
+data class LabDetail(val curves: Curves, val clips: List<RunClip>, val samples: List<Rollout>, val wandb: String, val source: String)
 
 private fun <T> JSONObject.rows(key: String, parse: (JSONObject) -> T): List<T> {
     val arr = optJSONArray(key) ?: return emptyList()
@@ -53,7 +53,7 @@ fun parseLabDetail(json: JSONObject): LabDetail {
     }, json.rows("samples") {
         Rollout(it.getLong("step"), it.getString("id"), it.optString("kind"), it.optString("prompt"),
             it.optString("response"), it.optString("reference"), it.optString("evidence"), it.fields("scores"))
-    }, url)
+    }, url, json.optString("metricSource"))
 }
 
 fun nearestStep(steps: List<Long>, picked: Long?): Long? =

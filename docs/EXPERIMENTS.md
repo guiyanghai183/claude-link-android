@@ -14,6 +14,40 @@
 
 同一实验的两份拷贝分开标注来源。来源标签由配置提供，不代表已完成持久化验证。
 
+## 一次配置，自动识别项目
+
+两种布局可用于一整个存储卷。配置一次后，同一布局中的新项目不需要修改 App 或添加单独的项目映射。下列路径是示例。
+
+```json
+{
+  "roots": [
+    {"path":"/srv/runs","layout":"projects","source":"工作区"},
+    {"path":"/srv/stored","layout":"projects/results","source":"归档视图"}
+  ]
+}
+```
+
+第一种会查找 `/srv/runs/<项目>/<run>`，第二种查找 `/srv/stored/<项目>/results/<run>`。把下面的接口约束放到服务器用户的全局 AGENTS.md。让写训练代码的 AI 复用[参考记录器](../server/claude_link_run.py)，或实现同一份契约。既有项目只要输出格式一致就不必引入额外依赖。
+
+```python
+from claude_link_run import RunRecorder
+
+# root 为本次运行的输出目录，run 为既有 W&B run，离线无 SDK 时可传 None。
+recorder = RunRecorder(root, project=project, task=task, seed=seed, run=run)
+recorder.metrics(step, {"train/loss": float(loss)})
+recorder.rollout(step, sample_id=sample_id, prompt=prompt, response=response)
+# 视频写完后登记，需有 ffprobe。已获授权时可选 publish_media=True。
+recorder.video(step, episode_id=episode_id, file=relative_mp4, title=title, metrics=scores)
+```
+
+只调用适用的方法。记录器面向全新运行，遇到已有清单或指标会拒绝覆盖。把同一个标量对象交给本地文件和 W&B，避免重复调用 run.log。W&B 使用自定义 step 以适配异步评估，App 直接读取同名指标。
+
+### 可选的 W&B 历史读取
+
+标准运行无需安装额外 SDK。若要兼容只有本地 W&B 原始记录的旧运行，在服务器用户的 `~/.config/claude-link/wandb-python` 放置指向已安装 wandb SDK 的受信任 Python 解释器的符号链接。服务仅离线读取本机的 `wandb/run-*/run-*.wandb` 或 `wandb/offline-run-*/run-*.wandb`，以及其中索引的本地视频。可在配置顶层加 `wandb_caches` 绝对路径数组，按 `<缓存根>/<run>/wandb` 匹配有明确 W&B ID 的记录。SDK 内部格式可能随版本变化。单文件上限 64 MiB，超时或不兼容时退回已有标量日志。
+
+手机标明数据来源。W&B 运行记录为 SDK 读取的本地历史，统一指标为新规范写出的数据，本地指标日志为旧版兼容读取。不会自动上传数据或拉取云端私有记录。
+
 ## Claude Link 实验产物规范（claude-link/v1）
 
 新增或修改训练、评估、推理代码时，保留原有 W&B 记录，同时在每个 run 根目录输出以下手机端可读的文件。W&B 用于跟踪，离线副本用于复核。不得把 W&B 登录密钥、环境变量、隐私样本或模型权重写入展示文件。
@@ -56,8 +90,8 @@
 
 - 语言模型的 `metrics.jsonl` 以 step 为横轴。缺少 rollouts.jsonl 时读取 `examples.jsonl`，将 question 映射为 prompt。旧版有文本的 baseline.json、final.json 分别放在 step 0 和最后记录步。既无输入又无输出时忽略该条，只有得分的记录不会显示成回答。
 - 机器人训练优先读取 metrics.jsonl。旧版只有 progress.jsonl 时只读 stage 等于 PPO 的行，用 completed 作为迭代步，保留训练奖励、跌倒次数、吞吐与损失等。旧版 wandb-run.json 使用 videos 的 iteration 和 file，包含最终策略和中间回放。读取各视频旁的 metrics.json。相同步数有多个视频时不自动推断聚合值。
-- 不需要服务端 W&B 密钥。链接只接受 https://wandb.ai 下的运行链接，优先读取清单，其次读取旧的 wandb-run.json 或旧版日志中的链接。原始二进制 .wandb 文件不参与曲线解析。
+- 不需要服务端 W&B 密钥。链接只接受 https://wandb.ai 下的运行链接，优先读取清单，其次读取旧的 wandb-run.json 或旧版日志中的链接。
 
 ## 预览范围
 
-每个根目录检查前 512 个非隐藏子目录，实验页最多列出最近的 256 次运行。行式日志读取末尾 8 MiB，每项指标按极值和端点保留最多 720 点。每个实验最多 128 个指标、60 万个数值、100 段视频及 512 条样本记录。文本样本预览合计约 1.6 MB，单字段过长会截断。按需打开文件查看原始记录。
+按项目布局最多检查 256 个项目目录。每个根目录检查前 512 个非隐藏子目录，实验页最多列出最近的 256 次运行。行式日志读取末尾 8 MiB，每项指标按极值和端点保留最多 720 点。每个实验最多 128 个指标、60 万个数值、100 段视频及 512 条样本记录。文本样本预览合计约 1.6 MB，单字段过长会截断。按需打开文件查看原始记录。

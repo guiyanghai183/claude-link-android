@@ -187,6 +187,13 @@ private fun RunDetail(vm: AppViewModel, run: LabRun, data: LabDetail, charts: Bo
                 }) { Text("W&B ↗") }
             }
         }
+        item {
+            Caption(when (data.source) {
+                "wandb" -> "W&B 运行记录 · 本地读取"
+                "projection" -> if (data.wandb.isBlank()) "统一指标 · metrics.jsonl" else "W&B 同步指标 · metrics.jsonl"
+                else -> "本地指标日志"
+            })
+        }
         if (data.curves.note.isNotBlank()) item { Caption(data.curves.note) }
         if (charts) {
             chartItems(vm, data) { scope.launch { list.animateScrollToItem(0) } }

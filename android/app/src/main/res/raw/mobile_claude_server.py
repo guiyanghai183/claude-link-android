@@ -3274,6 +3274,8 @@ def _run_meta(root):
         return meta
     if _member(root, "metrics.jsonl") or _member(root, "rollouts.jsonl") or _member(root, "examples.jsonl"):
         return _read_object(root, "config.json")
+    if (root / "wandb").is_dir() and _member(root, "wandb/latest-run/files/output.log"):
+        return _read_object(root, "config.json")
     if _member(root, "progress.jsonl") and (_member(root, "wandb-run.json") or _member(root, "policy.mp4")
                                             or _member(root, "config.json")):
         return _read_object(root, "config.json")
@@ -3289,8 +3291,23 @@ def _experiment_roots():
             if not isinstance(item, dict) or not isinstance(item.get("path"), str):
                 continue
             path = Path(item["path"]).expanduser()
-            if path.is_absolute():
-                yield path, str(item.get("project") or path.parent.name), str(item.get("source") or "")
+            if not path.is_absolute():
+                continue
+            source = str(item.get("source") or "")
+            layout = item.get("layout")
+            if layout in ("projects", "projects/results"):
+                # One registration for a storage volume, independent of project names.
+                with contextlib.suppress(OSError):
+                    with os.scandir(path) as projects:
+                        for i, project in enumerate(projects):
+                            if i >= 256:
+                                break
+                            if project.name.startswith((".", "_")) or not project.is_dir(follow_symlinks=False):
+                                continue
+                            base = Path(project.path)
+                            yield (base / "results" if layout == "projects/results" else base), project.name, source
+            else:
+                yield path, str(item.get("project") or path.parent.name), source
     else:
         yield home / "results", "", ""
         base = home / "projects"
@@ -3481,6 +3498,104 @@ def _run_samples(root, notes, last):
     return samples
 
 
+# Optional SDK reader. Only a server-user-installed interpreter is ever used.
+# Neither the HTTP request nor a training manifest supplies executable code.
+_WANDB_SCAN = r"""
+import json, math, sys
+from wandb.proto.wandb_internal_pb2 import Record
+from wandb.sdk.internal.datastore import DataStore
+store = DataStore()
+store.open_for_scan(sys.argv[1])
+seen = False
+size = 0
+while True:
+    buf = store.scan_data()
+    if buf is None:
+        break
+    rec = Record.FromString(buf)
+    if rec.HasField("run"):
+        if rec.run.run_id != sys.argv[2] or (sys.argv[3] and rec.run.project != sys.argv[3]):
+            raise ValueError("run mismatch")
+        seen = True
+    if not seen or not rec.HasField("history"):
+        continue
+    row, media = {}, []
+    for item in rec.history.item:
+        parts = list(item.nested_key) or [item.key]
+        key = "/".join(parts)
+        if not key or key.startswith("_") or len(key) > 180 or len(item.value_json) > 1024:
+            continue
+        value = json.loads(item.value_json)
+        if type(value) in (int,float) and math.isfinite(value):
+            row[key] = value
+        if parts[-1] == "path" and isinstance(value,str) and value.startswith("media/videos/") and value.endswith(".mp4"):
+            media.append(value)
+    step = row.get("step", row.get("eval/iteration", row.get("train/iteration",row.get("global_step"))))
+    if type(step) != int or step < 0:
+        continue
+    clean = {k:v for k,v in row.items() if k not in ("step","train/iteration","eval/iteration","global_step")
+             and "/policy_video/" not in k and not k.startswith(("media/","live/"))}
+    line = json.dumps([step,clean,media],allow_nan=False)
+    size += len(line)
+    if size > 8000000:
+        raise ValueError("history size")
+    print(line)
+"""
+
+
+def _wandb_history(root, meta, url, notes):
+    home = Path.home().resolve()
+    runner = home / ".config/claude-link/wandb-python"
+    if not runner.is_file():
+        return None
+    run_id = url.rsplit("/", 1)[-1] if url else str(meta.get("wandb_run_id") or "")
+    project = url.split("/")[-3] if url else ""
+    if run_id and not re.fullmatch(r"[\w-]{1,100}", run_id):
+        return None
+    local = root / "wandb"
+    dirs = [local]
+    if run_id:
+        config = _read_object(home, ".config/claude-link/experiments.json")
+        caches = config.get("wandb_caches", [])
+        if isinstance(caches, list):
+            dirs.extend(Path(base) / root.name / "wandb" for base in caches[:8]
+                        if isinstance(base,str) and Path(base).is_absolute())
+    for folder in dirs:
+        try:
+            if not folder.is_dir() or folder.is_symlink():
+                continue
+            candidates = []
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if not entry.is_dir(follow_symlinks=False) or not entry.name.startswith(("run-","offline-run-")):
+                        continue
+                    suffix = run_id or entry.name.rsplit("-",1)[-1]
+                    if not re.fullmatch(r"[\w-]{1,100}",suffix):
+                        continue
+                    binary = _member(folder.resolve(), entry.name + "/run-" + suffix + ".wandb")
+                    if binary:
+                        candidates.append((binary,suffix))
+                    if len(candidates) > 1:
+                        break
+            if len(candidates) != 1:
+                continue
+            binary, identity = candidates[0]
+            if binary.stat().st_size > 64 * 1024 * 1024:
+                notes.append("W&B 文件超过 64 MiB，使用标量日志")
+                return None
+            proc = subprocess.run([str(runner), "-I", "-B", "-c", _WANDB_SCAN, str(binary), identity, project],
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=14, check=True,
+                                  env={**os.environ, "CUDA_VISIBLE_DEVICES":"", "WANDB_MODE":"offline",
+                                       "WANDB_SILENT":"true"}, cwd=str(home))
+            rows = [json.loads(line) for line in proc.stdout.splitlines()]
+            if rows:
+                return binary.parent / "files", rows
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            notes.append("W&B 记录暂不可读，使用标量日志")
+            return None
+    return None
+
+
 def experiment_run(root):
     root = root.resolve()
     meta = _run_meta(root)
@@ -3489,6 +3604,22 @@ def experiment_run(root):
     notes, values = [], {}
     wandb = _read_object(root, "wandb-run.json")
     videos = _run_videos(root, meta, wandb, notes)
+    url = _run_wandb_url(root, meta, wandb)
+    # The v1 projection uses the very same scalar payload as W&B, including late eval points.
+    standard = meta.get("schema") == EXPERIMENT_SCHEMA and _member(root, "metrics.jsonl")
+    history = None if standard else _wandb_history(root, meta, url, notes)
+    if history:
+        media_root, rows = history
+        known_steps = {v["step"] for v in videos}
+        for step, fields, media in rows:
+            if step in known_steps or len(videos) >= 100:
+                continue
+            for name in media:
+                path = _member(media_root.resolve(), name)
+                if path and path.suffix.lower() == ".mp4" and path.stat().st_size:
+                    stats = {k[5:]: v for k,v in fields.items() if k.startswith("eval/")}
+                    videos.append({"step":step, "path":str(path), "title":"W&B · " + path.name, "metrics":stats})
+        videos.sort(key=lambda item: item["step"])
     cells, last = 0, None
 
     def log(step, name, value):
@@ -3497,8 +3628,10 @@ def experiment_run(root):
             if "最多显示 128 项指标" not in notes:
                 notes.append("最多显示 128 项指标")
             return
-        values.setdefault(name, {})[step] = value
-        cells += 1
+        bucket = values.setdefault(name, {})
+        if step not in bucket:
+            cells += 1
+        bucket[step] = value
         if cells > 600000:
             raise ValueError("指标数量超过限制，请按运行拆分日志")
 
@@ -3516,13 +3649,19 @@ def experiment_run(root):
         last = max(step, last or 0)
         for name, value in _numeric_fields(row):
             log(step, name, value)
+    if history:
+        for step, fields, _ in history[1]:
+            last = max(step, last or 0)
+            for name, value in fields.items():
+                log(step, name, value)
     series = []
     for name, observations in values.items():
         points = [[x, y] for x, y in sorted(observations.items())]
         series.append({"name": name, "axis": "step", "count": len(points), "points": _sample_curve(points)})
     samples = _run_samples(root, notes, last)
     return {"series": series, "videos": videos, "samples": samples,
-            "wandb": _run_wandb_url(root, meta, wandb), "note": " · ".join(notes)}
+            "wandb": url, "metricSource": "wandb" if history else "projection" if standard else "local",
+            "note": " · ".join(notes)}
 
 
 class BridgeHandler(BaseHTTPRequestHandler):
