@@ -1,0 +1,108 @@
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import mobile_claude_server as bridge
+
+
+class ExperimentTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name) / "run 1"
+        self.root.mkdir()
+
+    def write(self, name, data):
+        path = self.root / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf8")
+        return path
+
+    def test_manifest_and_sparse_metrics(self):
+        self.write("run.json", {"schema": "claude-link/v1", "project": "demo", "task": "text",
+                                "seed": 0, "wandb_url": "https://wandb.ai/team/project/runs/example"})
+        self.write("metrics.jsonl", '{"step":10,"eval/acc":0.8}\n{"step":0,"eval/acc":0}\n'
+                   '{"step":10,"train/loss":0.1}\n{"step":10,"eval/acc":0.9}\n{"step":4')
+        self.write("rollouts.jsonl", '{"sample_id":"q1","step":10,"prompt":"问","response":"答","reward":1}')
+        self.write("examples.jsonl", '{"step":10,"question":"ignored"}')
+        with patch.object(bridge, "_experiment_roots", return_value=[(self.root.parent, "fallback", "RAM")]*2):
+            [run] = bridge.experiment_index()["runs"]
+        self.assertEqual((run["project"], run["seed"], run["source"]), ("demo", "0", "RAM"))
+        self.assertEqual(bridge.experiment_index(self.root)["runs"][0]["name"], "run 1")
+        body = bridge.experiment_run(self.root)
+        self.assertTrue(body["wandb"])
+        self.assertEqual(body["series"][0]["points"], [[0, 0], [10, .9]])
+        self.assertEqual(body["series"][1]["points"], [[10, .1]])
+        [sample] = body["samples"]
+        self.assertEqual((sample["prompt"],sample["response"],sample["scores"]),("问","答",{"reward":1}))
+
+    def test_old_text_and_evidence(self):
+        self.write("metrics.jsonl", '{"step":100,"train/loss":0.5}')
+        self.write("examples.jsonl", '{"step":0,"question":"Q","response":"A"}\n'
+                   '{"step":100,"question":"Q","response":"B","evidence":{"tool":"yes"}}\n')
+        self.write("baseline.json", [{"question":"Q","response":"old"},{"id":"numeric","loss":.2}])
+        self.write("final.json", [{"question":"other","response":"C"}])
+        self.write("operations/train.log", "W&B https://wandb.ai/team/exp/runs/example\nprivate line")
+        body = bridge.experiment_run(self.root)
+        self.assertEqual(body["wandb"],"https://wandb.ai/team/exp/runs/example")
+        a,b,c = body["samples"]
+        self.assertEqual(a["id"], b["id"])
+        self.assertEqual(c["step"], 100)
+        self.assertEqual(json.loads(b["evidence"]),{"tool":"yes"})
+
+    def test_ppo_only_with_chronological_eval_clips(self):
+        self.write("progress.jsonl", '{"stage":"init","completed":3,"mean_reward":55}\n'
+                   '{"stage":"PPO","completed":6,"steps":1600,"mean_reward":2,"loss":{"value":0.25}}\n'
+                   '{"stage":"render","completed":1,"mean_reward":99}')
+        self.write("wandb-run.json", {"videos":[{"iteration":6,"file":"policy.mp4"},
+                                               {"iteration":3,"file":"clips/iter-0003/policy.mp4"}]})
+        for prefix,score in [("",.8),("clips/iter-0003/",.4)]:
+            self.write(prefix+"metrics.json",{"completion_fraction":score,"fell":False})
+            self.write(prefix+"policy.mp4","fixture")
+        body = bridge.experiment_run(self.root)
+        self.assertEqual([x["step"] for x in body["videos"]],[3,6])
+        self.assertFalse(body["videos"][0]["metrics"]["fell"])
+        metrics = {s["name"]:s["points"] for s in body["series"]}
+        self.assertEqual(metrics["train/mean_reward"], [[6,2]])
+        self.assertEqual(metrics["loss/value"], [[6,.25]])
+        self.assertEqual(metrics["eval/completion_fraction"], [[3,.4],[6,.8]])
+
+    def test_invalid_video_paths_are_not_exposed(self):
+        outside = self.root.parent / "outside.mp4"
+        outside.write_bytes(b"secret")
+        self.write("run.json", {"schema":"claude-link/v1","wandb_url":"https://wandb.ai.example.org/x/y/runs/abc",
+                                "videos":[{"step":3,"file":name} for name in
+                                          ("../outside.mp4",str(outside),"absent.mp4","data.txt")]})
+        self.write("data.txt","not a video")
+        body = bridge.experiment_run(self.root)
+        self.assertFalse(body["videos"])
+        self.assertFalse(body["wandb"])
+        self.assertTrue(body["note"])
+
+    def test_unrelated_files_not_indexed(self):
+        self.write("config.json",{"token":"not for display"})
+        self.write("unrelated.json",{"loss":.25})
+        self.assertFalse(bridge.experiment_index(self.root.parent)["runs"])
+
+    def test_two_videos_same_step_keep_scores_separate(self):
+        self.write("run.json", {"schema":"claude-link/v1","videos":[
+            {"step":10,"file":name,"metrics":{"reward":value}} for name,value in [("a.mp4",1),("b.mp4",3)]]})
+        for name in ("a.mp4", "b.mp4"):
+            self.write(name,"fixture")
+        self.write("metrics.jsonl",'{"step":10,"eval/reward":2}')
+        body = bridge.experiment_run(self.root)
+        self.assertEqual([v["metrics"]["reward"] for v in body["videos"]], [1,3])
+        self.assertEqual(body["series"][0]["points"], [[10,2]])
+
+    def test_does_not_invent_mean_for_multiple_clips(self):
+        self.write("run.json", {"schema":"claude-link/v1","videos":[
+            {"step":10,"file":name,"metrics":{"reward":value}} for name,value in [("a.mp4",1),("b.mp4",3)]]})
+        for name in ("a.mp4", "b.mp4"):
+            self.write(name,"fixture")
+        body = bridge.experiment_run(self.root)
+        self.assertEqual(len(body["videos"]),2)
+        self.assertFalse(body["series"])

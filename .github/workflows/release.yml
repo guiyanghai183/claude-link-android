@@ -105,7 +105,7 @@ jobs:
             --arg versionName "$VERSION_NAME" \
             --arg apkUrl "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG_NAME/$APK_NAME" \
             --arg sha256 "$SHA256" \
-            --arg releaseNotes "桌面续聊和历史回复支持 Markdown、表格及代码复制。安装新版后，后续更新可熄屏下载。本次升级请保持亮屏或用浏览器下载。无需更新 Windows 0.4.3 或重新配对。" \
+            --arg releaseNotes "曲线和结果按实验分组。可从训练步跳转到策略回放或推理样本，对照同题回答并查看评估指标。更新后重新连接 SSH 服务器即可。" \
             '{versionCode:$versionCode,versionName:$versionName,apkUrl:$apkUrl,sha256:$sha256,releaseNotes:$releaseNotes}' \
             > latest.json
           echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"

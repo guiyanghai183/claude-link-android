@@ -1,0 +1,40 @@
+package com.mobileclaude.app.data
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class LabRunTest {
+    @Test fun parseDataAndAlignResultsToAvailableSteps() {
+        val detail = parseLabDetail(JSONObject("""{
+            "series":[{"name":"memory/gib","axis":"step","points":[[1,12],[2,13]]},
+                {"name":"train/mean_reward","axis":"step","points":[[1,0.5],[2,1]]}],
+            "videos":[{"path":"clip.mp4","step":200,"metrics":{"fell":false}}],
+            "wandb":"https://wandb.ai/team/project/runs/demo"
+        }"""))
+        assertEquals("train/mean_reward",detail.curves.metrics.first().name)
+        assertEquals("false",detail.clips.single().stats["fell"])
+        assertTrue(detail.wandb.isNotBlank())
+        assertEquals(200L,nearestStep(listOf(400L,200L),300L))
+        assertEquals(400L,nearestStep(listOf(400L,200L),null))
+        assertNull(nearestStep(emptyList(),2L))
+    }
+
+    @Test fun compareOnlySameQuestionAndId() {
+        val records = parseLabDetail(JSONObject("""{"series":[],"samples":[
+            {"step":12,"id":"one","prompt":"x","response":"b"},
+            {"step":0,"id":"two","prompt":"x","response":"other"},
+            {"step":0,"id":"one","prompt":"y","response":"wrong"},
+            {"step":0,"id":"one","prompt":"x","response":"a"}
+        ]}""")).samples
+        assertEquals(listOf("a","b"),matchingRollouts(records,records.first()).map { it.response })
+    }
+
+    @Test fun indexAndUntrustedLink() {
+        val list = parseLabIndex(JSONObject("""{"runs":[{"project":"lab","name":"demo","task":"walk",
+            "seed":"0","path":"/example","check":true,"video":true}]}"""))
+        assertTrue(list.runs.single().check)
+        assertTrue(list.runs.single().title.contains("Seed 0"))
+        assertTrue(parseLabDetail(JSONObject("""{"series":[],"wandb":"https://wandb.ai.fake/a/b/runs/1"}""")).wandb.isEmpty())
+    }
+}

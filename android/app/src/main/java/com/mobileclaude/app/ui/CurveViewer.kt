@@ -31,7 +31,7 @@ import kotlinx.coroutines.CancellationException
 import java.util.Locale
 import kotlin.math.abs
 
-private fun Double.label(): String = when {
+internal fun Double.label(): String = when {
     this == 0.0 -> "0"
     abs(this) < 0.0001 || abs(this) >= 1e9 -> String.format(Locale.US, "%.4e",this)
     else -> java.math.BigDecimal.valueOf(this).round(java.math.MathContext(7)).stripTrailingZeros().toPlainString()
@@ -91,7 +91,7 @@ internal fun CurveViewer(vm: AppViewModel, entry: RemoteFileEntry) {
 }
 
 @Composable
-private fun MetricChart(metric: Metric) {
+internal fun MetricChart(metric: Metric, step: Long? = null, onPick: (Long) -> Unit = {}) {
     val points = metric.points
     val lo = points.minOf { it.y }
     val hi = points.maxOf { it.y }
@@ -101,7 +101,9 @@ private fun MetricChart(metric: Metric) {
         if (low == high) .5f else if ((high - low).isInfinite())
             ((value/2-low/2)/(high/2-low/2)).toFloat() else ((value-low)/(high-low)).toFloat()
     fun x(p: Sample) = fraction(p.x,left,right)
-    var chosen by remember { mutableIntStateOf(points.lastIndex) }
+    var chosen by remember(points, step) {
+        mutableIntStateOf(if (step == null) points.lastIndex else points.indices.minBy { abs(points[it].x - step) })
+    }
     val sample = points[chosen]
     val c = MaterialTheme.colorScheme
     val ink = c.primary
@@ -119,6 +121,7 @@ private fun MetricChart(metric: Metric) {
                 fun pick(px: Float) {
                     val ratio = px/size.width.coerceAtLeast(1)
                     chosen = points.indices.minBy { abs(x(points[it])-ratio) }
+                    onPick(points[chosen].x.toLong())
                 }
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)

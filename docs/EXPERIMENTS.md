@@ -1,0 +1,63 @@
+# 在手机上查看训练曲线与评估结果
+
+连接 SSH 服务器，切到“曲线”或“结果”。这两个入口会保留同一次运行和选中的训练步。选择指标卡片可切换大图，左右滑动读取数值。点“查看最近的评估结果”打开最接近的实测评估。若距离相同，选择较早一步。没有插值，也不会自动拉取 W&B 云端数据。
+
+结果页可以切换视频、选择评估步、按题目搜索和对照同题早期回答。只有样本 ID 与题目都相同时才对照。点击 W&B 链接会打开该运行的页面，可能需要登录。右上角“文件”保留原先的文件浏览、图片和日志预览。
+
+## 发现运行目录
+
+默认扫描 `~/results/` 和 `~/projects/<project>/results/` 的直接子目录。也可在手机“文件”里打开目标目录，点“识别当前目录中的实验”。针对有临时工作区、挂载盘或多个项目的主机，在 SSH 用户的 `~/.config/claude-link/experiments.json` 中配置根目录列表。配置存在时使用该列表替代默认扫描。以下为示例路径。
+
+```json
+{"roots":[{"project":"demo","path":"/srv/example/results","source":"归档视图"},{"project":"demo","path":"/dev/shm/example/runs","source":"RAM"}]}
+```
+
+同一实验的两份拷贝分开标注来源。来源标签由配置提供，不代表已完成持久化验证。
+
+## Claude Link 实验产物规范（claude-link/v1）
+
+新增或修改训练、评估、推理代码时，保留原有 W&B 记录，同时在每个 run 根目录输出以下手机端可读的文件。W&B 用于跟踪，离线副本用于复核。不得把 W&B 登录密钥、环境变量、隐私样本或模型权重写入展示文件。
+
+- 每次运行独立目录。沿用项目当前的作业调度和归档规则。不要覆盖旧运行。不同任务、种子、重跑分开，显式续训沿用 run_id 和步数。不要为整理旧数据重启训练。
+- 使用 UTF-8。全程只由 rank 0 或一个协调进程写。JSONL 每行一个完整对象并换行、及时 flush。JSON 和视频先写同目录临时文件，完成后原子替换。只记录确实测到的数值，禁止 NaN、Infinity。缺失字段省略，不补零。
+- step 统一为非负整数，表示已完成的优化器更新次数或 PPO 迭代次数，基线用 0。环境步数、样本数、token 数分别作为指标。W&B 采用同一个自定义 step，异步评估按对应权重的 step 对齐，不用到达次序、视频编号或 W&B 内部 _step。相同指标、相同 step 的最后一个有效值生效。
+- run.json 是清单，至少含 schema、project、run_id、task、seed、videos。另存 config.json 记录真实模型、数据版本、参数、代码版本、指标单位及定义。在线 run 建立后写入真实的 wandb_url。未上线时省略链接。可记录 status 和开始、完成时间，训练完成不代表已持久化。
+- metrics.jsonl 逐步追加标量，使用和 W&B 完全一致的指标名和值。采用 train/、loss/、eval/、progress/、memory/ 等前缀。训练与稀疏评估可以分行，优先记录 train/loss、train/mean_reward、eval/correct 等实际存在的量。初始化、渲染进度和调试日志另放 progress.jsonl。不要把问题、视频或多维张量混入标量。
+- 文本任务用 rollouts.jsonl，每条包括 step、sample_id、prompt、response。可选 kind、reference、evidence、correct、tokens、reward。跨步比较固定相同的 sample_id 和输入，重复采样用不同 ID。保留原始可见输出、工具返回和评分，拒绝用参考答案补齐失败回答。只放获准展示的固定样本。完整逐题评测另存。
+- 视频任务用 videos/step-00000200/episode-000.mp4 等相对路径。采用独立可播放 MP4、H.264、yuv420p，推荐 faststart，按真实帧率编码并记录 fps、duration_s、episode_id。视频成功关闭并验证能解码后，才向 run.json 的 videos 数组加入 step、file、title、metrics。file 必须位于本 run 内，不得写绝对路径或使用 ..。同一步的多个 episode 各有唯一文件名，聚合评估写回 metrics.jsonl 的 eval/*。保留失败回放，参考动作和真实策略分开标明。
+- 验收时核对 W&B 和本地的同一步指标、固定样本及视频，检查相对路径、关键帧解码及实际步数。资源不足时缩减展示样本，保留完整原始记录。不要仅凭 W&B 上传、训练退出或能在手机预览就声明已归档。
+
+### 最小格式示例
+
+以下字段与数值仅用于说明格式。文本任务或视频任务只需写适用的产物。
+
+`run.json`
+
+```json
+{"schema":"claude-link/v1","project":"demo","run_id":"walk-s7-a","task":"walk","seed":7,"videos":[{"step":200,"episode_id":"000","file":"videos/step-00000200/episode-000.mp4","title":"直行测试","fps":25,"duration_s":12.4,"metrics":{"completion_fraction":0.92,"fell":false}}]}
+```
+
+`metrics.jsonl`
+
+```jsonl
+{"step":0,"eval/completion_fraction":0.12}
+{"step":200,"train/mean_reward":0.75,"loss/value":0.18,"train/steps":409600}
+{"step":200,"eval/completion_fraction":0.92}
+```
+
+文本任务的 `rollouts.jsonl`
+
+```jsonl
+{"step":0,"sample_id":"q7","prompt":"2+3 等于多少？","response":"4","reference":"5","correct":false}
+{"step":200,"sample_id":"q7","prompt":"2+3 等于多少？","response":"5","reference":"5","correct":true}
+```
+
+## 兼容历史实验
+
+- 语言模型的 `metrics.jsonl` 以 step 为横轴。缺少 rollouts.jsonl 时读取 `examples.jsonl`，将 question 映射为 prompt。旧版有文本的 baseline.json、final.json 分别放在 step 0 和最后记录步。既无输入又无输出时忽略该条，只有得分的记录不会显示成回答。
+- 机器人训练优先读取 metrics.jsonl。旧版只有 progress.jsonl 时只读 stage 等于 PPO 的行，用 completed 作为迭代步，保留训练奖励、跌倒次数、吞吐与损失等。旧版 wandb-run.json 使用 videos 的 iteration 和 file，包含最终策略和中间回放。读取各视频旁的 metrics.json。相同步数有多个视频时不自动推断聚合值。
+- 不需要服务端 W&B 密钥。链接只接受 https://wandb.ai 下的运行链接，优先读取清单，其次读取旧的 wandb-run.json 或旧版日志中的链接。原始二进制 .wandb 文件不参与曲线解析。
+
+## 预览范围
+
+每个根目录检查前 512 个非隐藏子目录，实验页最多列出最近的 256 次运行。行式日志读取末尾 8 MiB，每项指标按极值和端点保留最多 720 点。每个实验最多 128 个指标、60 万个数值、100 段视频及 512 条样本记录。文本样本预览合计约 1.6 MB，单字段过长会截断。按需打开文件查看原始记录。

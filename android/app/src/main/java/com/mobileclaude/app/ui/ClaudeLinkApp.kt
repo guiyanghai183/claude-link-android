@@ -586,7 +586,7 @@ private fun PasswordEye(visible: Boolean) {
 }
 
 @Composable
-private fun VideoPlayerCard(url: String, title: String) {
+internal fun VideoPlayerCard(url: String, title: String) {
     val context = LocalContext.current
     var retryKey by remember(url) { mutableStateOf(0) }
     var playerError by remember(url, retryKey) { mutableStateOf<String?>(null) }

@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 
-APP_VERSION = "0.4.0"
+APP_VERSION = "0.4.5"
 DEFAULT_PORT = 18765
 RETENTION_DAYS = 7
 MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -3234,6 +3234,297 @@ def experiment_curves(path):
     return {"series": series, "note": " · ".join(notes)}
 
 
+
+# The experiment index only reads local projections of W&B runs over the SSH tunnel.
+EXPERIMENT_SCHEMA = "claude-link/v1"
+WANDB_URL = re.compile(r"https://wandb\.ai/[\w.-]+/[\w.-]+/runs/[\w-]+")
+EXPERIMENT_FILES = ("run.json", "metrics.jsonl", "rollouts.jsonl", "examples.jsonl",
+                    "progress.jsonl", "policy.mp4", "wandb-run.json")
+
+
+def _member(root, relative):
+    if not isinstance(relative, str) or not relative or "\\" in relative or "\0" in relative:
+        return None
+    part = Path(relative)
+    if part.is_absolute() or ".." in part.parts:
+        return None
+    try:
+        path = (root / part).resolve()
+        if root in path.parents and path.is_file():
+            return path
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return None
+
+
+def _read_object(root, name):
+    path = _member(root, name)
+    if path:
+        with contextlib.suppress(ValueError, OSError, RecursionError):
+            with path.open("rb") as src:
+                obj = json.loads(src.read(512 * 1024))
+                if isinstance(obj, dict):
+                    return obj
+    return {}
+
+
+def _run_meta(root):
+    meta = _read_object(root, "run.json")
+    if meta.get("schema") == EXPERIMENT_SCHEMA:
+        return meta
+    if _member(root, "metrics.jsonl") or _member(root, "rollouts.jsonl") or _member(root, "examples.jsonl"):
+        return _read_object(root, "config.json")
+    if _member(root, "progress.jsonl") and (_member(root, "wandb-run.json") or _member(root, "policy.mp4")
+                                            or _member(root, "config.json")):
+        return _read_object(root, "config.json")
+    return None
+
+
+def _experiment_roots():
+    home = Path.home()
+    config = _read_object(home.resolve(), ".config/claude-link/experiments.json")
+    entries = config.get("roots")
+    if isinstance(entries, list):
+        for item in entries[:64]:
+            if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+                continue
+            path = Path(item["path"]).expanduser()
+            if path.is_absolute():
+                yield path, str(item.get("project") or path.parent.name), str(item.get("source") or "")
+    else:
+        yield home / "results", "", ""
+        base = home / "projects"
+        if base.is_dir():
+            for child in sorted(base.iterdir())[:128]:
+                if not child.name.startswith(".") and (child / "results").is_dir():
+                    yield child / "results", child.name, ""
+
+
+def experiment_index(directory=None):
+    roots = [(directory, "", "")] if directory else _experiment_roots()
+    runs, seen, notes = [], set(), set()
+    for parent, project, source in roots:
+        try:
+            parent = parent.resolve()
+            if not parent.is_dir():
+                continue
+            if directory and _run_meta(parent) is not None:
+                children = [parent]
+            else:
+                children = []
+                with os.scandir(parent) as listing:
+                    for entry in listing:
+                        if not entry.name.startswith(".") and entry.is_dir(follow_symlinks=False):
+                            children.append(Path(entry.path))
+                        if len(children) >= 512:
+                            notes.add("目录过大，请选择更具体的目录")
+                            break
+        except (OSError, RuntimeError):
+            continue
+        for root in children:
+            if root in seen:
+                continue
+            try:
+                meta = _run_meta(root)
+                if meta is None:
+                    continue
+                modified = max([root.stat().st_mtime] + [
+                    f.stat().st_mtime for name in EXPERIMENT_FILES if (f := _member(root, name))])
+                folder = root.parent
+                fallback = folder.parent.name if folder.name in ("results", "run_tmp") else folder.name
+                runs.append({"project": str(meta.get("project") or project or fallback)[:128],
+                             "name": str(meta.get("run_id") or root.name)[:180],
+                             "check": bool(meta.get("check") or "-check-" in root.name),
+                             "task": str(meta.get("task") or "")[:96], "seed": str(meta.get("seed", ""))[:40],
+                             "path": str(root), "source": source[:60], "modifiedAt": utc_iso(modified),
+                             "text": bool(_member(root, "rollouts.jsonl") or _member(root, "examples.jsonl")),
+                             "video": bool(meta.get("videos") or _member(root, "policy.mp4") or
+                                           _member(root, "wandb-run.json") and (root / "clips").is_dir())})
+                seen.add(root)
+            except (OSError, RuntimeError, ValueError):
+                continue
+    runs.sort(key=lambda item: item["modifiedAt"], reverse=True)
+    if len(runs) > 256:
+        notes.add("仅列出最近 256 次运行")
+    return {"runs": runs[:256], "note": " · ".join(sorted(notes))}
+
+
+def _step(value):
+    return value if type(value) is int and 0 <= value < 2**53 else None
+
+
+def _run_rows(root, notes):
+    metrics = _member(root, "metrics.jsonl")
+    if metrics:
+        for row in _curve_rows(metrics, notes):
+            step = _step(row.get("step"))
+            if step is not None:
+                yield step, {k: v for k, v in row.items() if k != "step" and not k.startswith("_")}
+        return
+    progress = _member(root, "progress.jsonl")
+    if progress:
+        for row in _curve_rows(progress, notes):
+            step = _step(row.get("completed"))
+            if row.get("stage") != "PPO" or step is None:
+                continue
+            values = {"train/" + k: row[k] for k in ("steps", "steps_per_s", "mean_reward", "percent",
+                      "falls", "falls_per_1000_steps", "episode_ends", "elapsed_s", "eta_s", "learning_rate") if k in row}
+            values["loss"] = row.get("loss", {})
+            yield step, values
+
+
+def _run_videos(root, meta, wandb, notes):
+    records = meta.get("videos", wandb.get("videos", []))
+    videos = []
+    if not isinstance(records, list):
+        return videos
+    if not records and meta.get("schema") != EXPERIMENT_SCHEMA and _member(root, "policy.mp4"):
+        records = [{"file": "policy.mp4", "iteration": meta.get("iterations")}]
+    if len(records) > 100:
+        notes.append("仅显示最近 100 段视频")
+    for row in records[-100:]:
+        if not isinstance(row, dict):
+            continue
+        step = _step(row.get("step", row.get("iteration")))
+        path = _member(root, row.get("file"))
+        if step is None or not path or path.suffix.lower() not in VIDEO_EXTENSIONS or not path.stat().st_size:
+            if "已跳过缺失或无效的视频" not in notes:
+                notes.append("已跳过缺失或无效的视频")
+            continue
+        stats = row.get("metrics")
+        if not isinstance(stats, dict):
+            stats = {} if meta.get("schema") == EXPERIMENT_SCHEMA else _read_object(
+                root, (path.parent / "metrics.json").relative_to(root).as_posix())
+        fields = {k: v for k, v in _numeric_fields(stats) if k != "check"}
+        for key in ("fell", "finished"):
+            if isinstance(stats.get(key), bool):
+                fields[key] = stats[key]
+        videos.append({"path": str(path), "step": step, "title": str(row.get("title") or path.name)[:128],
+                       "metrics": dict(list(fields.items())[:32])})
+    return sorted(videos, key=lambda x: x["step"])
+
+
+def _run_wandb_url(root, meta, wandb):
+    value = str(meta.get("wandb_url") or wandb.get("url") or "").rstrip("/")
+    if WANDB_URL.fullmatch(value):
+        return value
+    # Older training jobs recorded the URL in stdout, not in config.json.
+    path = _member(root, "wandb/latest-run/files/output.log") or _member(root, "operations/train.log")
+    if path:
+        with contextlib.suppress(OSError), path.open("rb") as src:
+            match = WANDB_URL.search(src.read(65536).decode("utf-8", "replace"))
+            if match:
+                return match.group()
+    return ""
+
+
+def _run_samples(root, notes, last):
+    samples, seen = [], set()
+    remaining = 1600000
+
+    def text(value, limit=12000):
+        if value is None:
+            return ""
+        string = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        return string if len(string) <= limit else string[:limit] + "…（已截断）"
+
+    def add(row, step):
+        nonlocal remaining
+        if step is None or not isinstance(row, dict):
+            return
+        prompt = text(row.get("prompt", row.get("question")))
+        response = text(row.get("response"))
+        if not prompt and not response:
+            return
+        identifier = row.get("sample_id", row.get("id"))
+        key = str(identifier)[:180] if identifier is not None else hashlib.sha256(prompt.encode()).hexdigest()[:18]
+        if (key, step) in seen:
+            return
+        evidence = row.get("evidence")
+        if isinstance(evidence, str) and evidence.startswith(("{", "[")):
+            with contextlib.suppress(ValueError, RecursionError):
+                evidence = json.loads(evidence)
+        if isinstance(evidence, (dict, list)):
+            evidence = json.dumps(evidence, ensure_ascii=False, indent=2)
+        record = {"id": key, "step": step, "prompt": prompt, "response": response,
+                  "reference": text(row.get("reference")), "evidence": text(evidence),
+                  "kind": text(row.get("kind"), 60),
+                  "scores": {k: row[k] for k in ("correct", "reward", "tokens", "format", "truncated",
+                              "answer_em", "hit") if type(row.get(k)) in (bool, int, float) and
+                              abs(row[k]) < 1e100}}
+        cost = len(json.dumps(record, ensure_ascii=False).encode())
+        if len(samples) >= 512 or cost > remaining:
+            if "样本过多，仅显示部分记录" not in notes:
+                notes.append("样本过多，仅显示部分记录")
+            return
+        remaining -= cost
+        samples.append(record)
+        seen.add((key, step))
+
+    log = _member(root, "rollouts.jsonl") or _member(root, "examples.jsonl")
+    if log:
+        for row in _curve_rows(log, notes):
+            add(row, _step(row.get("step")))
+            if len(samples) >= 512:
+                notes.append("最多显示 512 条样本")
+                break
+    if not _member(root, "rollouts.jsonl") and not _member(root, "run.json"):
+        # Qualitative examples take precedence. Only add real prompt/response pairs.
+        for name, step in (("baseline.json", 0), ("final.json", last)):
+            path = _member(root, name)
+            if path and path.stat().st_size <= CURVE_BYTES:
+                with contextlib.suppress(ValueError, OSError, RecursionError):
+                    rows = json.loads(path.read_bytes())
+                    if isinstance(rows, list):
+                        for row in rows[:512]:
+                            add(row, step)
+    return samples
+
+
+def experiment_run(root):
+    root = root.resolve()
+    meta = _run_meta(root)
+    if meta is None:
+        raise ValueError("未识别到实验，请选择运行目录")
+    notes, values = [], {}
+    wandb = _read_object(root, "wandb-run.json")
+    videos = _run_videos(root, meta, wandb, notes)
+    cells, last = 0, None
+
+    def log(step, name, value):
+        nonlocal cells
+        if name not in values and len(values) >= 128:
+            if "最多显示 128 项指标" not in notes:
+                notes.append("最多显示 128 项指标")
+            return
+        values.setdefault(name, {})[step] = value
+        cells += 1
+        if cells > 600000:
+            raise ValueError("指标数量超过限制，请按运行拆分日志")
+
+    # A per-episode score cannot stand in for the aggregate across several clips.
+    counts = {}
+    for video in videos:
+        counts[video["step"]] = counts.get(video["step"], 0) + 1
+    for video in videos:
+        if counts[video["step"]] != 1:
+            continue
+        for name, value in video["metrics"].items():
+            if not isinstance(value, bool):
+                log(video["step"], name if name.startswith("eval/") else "eval/" + name, value)
+    for step, row in _run_rows(root, notes):
+        last = max(step, last or 0)
+        for name, value in _numeric_fields(row):
+            log(step, name, value)
+    series = []
+    for name, observations in values.items():
+        points = [[x, y] for x, y in sorted(observations.items())]
+        series.append({"name": name, "axis": "step", "count": len(points), "points": _sample_curve(points)})
+    samples = _run_samples(root, notes, last)
+    return {"series": series, "videos": videos, "samples": samples,
+            "wandb": _run_wandb_url(root, meta, wandb), "note": " · ".join(notes)}
+
+
 class BridgeHandler(BaseHTTPRequestHandler):
     server_version = "MobileClaudeBridge/0.1"
 
@@ -3317,6 +3608,17 @@ class BridgeHandler(BaseHTTPRequestHandler):
                     HTTPStatus.OK,
                     self.state.list_files(query.get("path", [None])[0]),
                 )
+                return
+            if parts == ["v1", "experiments"]:
+                raw = query.get("path", [None])[0]
+                directory = self.state._resolve_filesystem_path(raw) if raw else None
+                self._send_json(HTTPStatus.OK, experiment_index(directory))
+                return
+            if parts == ["v1", "experiments", "run"]:
+                raw = query.get("path", [None])[0]
+                if not raw:
+                    raise ValueError("缺少实验路径")
+                self._send_json(HTTPStatus.OK, experiment_run(self.state._resolve_filesystem_path(raw)))
                 return
             if parts == ["v1", "files", "curves"]:
                 path = self.state.resolve_file_content(query.get("path", [None])[0])

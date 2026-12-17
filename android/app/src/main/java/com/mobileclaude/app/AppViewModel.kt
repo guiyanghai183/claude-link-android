@@ -1415,6 +1415,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         browseRemoteFiles(remoteFileListing?.path)
     }
 
+    var labRun by mutableStateOf<com.mobileclaude.app.data.LabRun?>(null)
+    var labRoot by mutableStateOf<String?>(null)
+    var labStep by mutableStateOf<Long?>(null)
+    var labMetric by mutableStateOf("")
+    var labSample by mutableStateOf("")
+    var labFiles by mutableStateOf(false)
+    var labProject by mutableStateOf("")
+
+    fun openLab(run: com.mobileclaude.app.data.LabRun?) {
+        labRun = run
+        labStep = null
+        labSample = ""
+        labMetric = ""
+    }
+
+    suspend fun experiments(root: String?) = callBridge { it.experiments(root) }
+    suspend fun experiment(path: String) = callBridge { it.experiment(path) }
+
     fun loadResultDirectory() {
         if (remoteFileListing != null || remoteFilesBusy) return
         browseRemoteFiles(activeProfile?.id?.let(profileRepository::lastResultPath), fallbackHome = true)
@@ -1622,6 +1640,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         remoteSuggestionJob?.cancel()
         remoteSuggestionJob = null
         remotePathSuggestions = emptyList()
+        openLab(null)
+        labFiles = false
+        labRoot = null
+        labProject = ""
         remoteFileListing = null
         remoteFilesBusy = false
         remoteFilePreview = null

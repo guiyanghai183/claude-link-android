@@ -32,7 +32,7 @@ private enum class ResultType(val label: String) {
 }
 
 @Composable
-internal fun RemoteFilesScreen(vm: AppViewModel, charts: Boolean) {
+internal fun LabFileBrowser(vm: AppViewModel, charts: Boolean) {
     val listing = vm.remoteFileListing
     val c = MaterialTheme.colorScheme
     val profile = vm.activeProfile?.id
@@ -68,6 +68,7 @@ internal fun RemoteFilesScreen(vm: AppViewModel, charts: Boolean) {
     }
     Column(Modifier.fillMaxSize().imePadding()) {
         ScreenHeader(if (charts) "训练曲线" else "实验结果", vm.activeProfile?.name) {
+            TextButton({ vm.labFiles = false }) { Text("实验") }
             listing?.parent?.let { parent ->
                 IconButton({ vm.browseRemoteFiles(parent) }, enabled = !vm.remoteFilesBusy) {
                     Icon(Icons.Default.ArrowBack,"上级目录",tint = c.primary)
@@ -114,6 +115,12 @@ internal fun RemoteFilesScreen(vm: AppViewModel, charts: Boolean) {
                 item {
                     Spacer(Modifier.height(10.dp))
                     SearchBarField(query,"搜索当前目录") { query = it }
+                    TextButton({
+                        vm.labRoot = listing.path
+                        vm.labProject = ""
+                        vm.openLab(null)
+                        vm.labFiles = false
+                    }) { Text("识别当前目录中的实验 →") }
                 }
                 if (groups.keys.none { it != "文件夹" }) item {
                     Text(when {
