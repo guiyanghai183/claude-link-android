@@ -30,6 +30,22 @@ class DesktopApiTest {
             assertThrows(IllegalArgumentException::class.java) { DesktopPair.parse(value) }
         }
     }
+    @Test fun storedIdentityCanMoveButQrCannotReplaceTheTrustedKey() {
+        val old = DesktopPair.restore(sample)
+        assertFalse(old.persistent)
+        val saved = "paired-key/" + sample
+        val current = DesktopPair.restore(saved)
+        assertTrue(current.persistent)
+        assertEquals(saved,current.encode().decodeToString())
+        val moved = current.atAddress("10.10.1.1","18766")
+        assertEquals("10.10.1.1",moved.host)
+        assertEquals(current.pin,moved.pin)
+        assertEquals(current.secret,moved.secret)
+        assertTrue(moved.persistent)
+        assertThrows(IllegalArgumentException::class.java) { DesktopPair.parse(saved) }
+        assertThrows(IllegalArgumentException::class.java) { current.atAddress("8.8.8.8","18766") }
+        assertThrows(IllegalArgumentException::class.java) { old.atAddress("10.10.1.1","18766") }
+    }
     @Test fun restrictsLinksToChatGPT() {
         val data = DesktopIndex.read(JSONObject("""{"threads":[
             {"kind":"chatgpt","title":"ok","id":"$id"},

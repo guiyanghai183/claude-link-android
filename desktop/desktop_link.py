@@ -1,23 +1,17 @@
-"""Temporary, QR-paired Claude Link desktop companion."""
-import datetime as dt
+"""QR-paired Claude Link desktop companion."""
 import ipaddress
 import json
 import re
 import secrets
 import socket
 import ssl
-import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import qrcode
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
-
+from desktop_view import DesktopView, prepare_screen
+from pairing import PairStore, digest, tls_context
 from history import Catalog, UUID
 from chat_export import load_export
 from codex_chat import TurnHub, ChatError, find_codex
@@ -38,43 +32,72 @@ def parse_port(raw):
     return port
 
 
-def tls_context(ip):
-    key = ec.generate_private_key(ec.SECP256R1())
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Claude Link Desktop")])
-    now = dt.datetime.now(dt.timezone.utc)
-    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
-            .public_key(key.public_key()).serial_number(x509.random_serial_number())
-            .not_valid_before(now-dt.timedelta(minutes=10)).not_valid_after(now+dt.timedelta(hours=12))
-            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ip)]), critical=False)
-            .sign(key, hashes.SHA256()))
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-    with tempfile.TemporaryDirectory() as tmp:
-        pem = Path(tmp) / "local.pem"
-        pem.write_bytes(cert.public_bytes(serialization.Encoding.PEM) +
-                        key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,
-                                          serialization.NoEncryption()))
-        ctx.load_cert_chain(str(pem))
-    return ctx, cert.fingerprint(hashes.SHA256()).hex()
-
-
 class DesktopServer(ThreadingHTTPServer):
     allow_reuse_address = False
     daemon_threads = True
 
-    def __init__(self, host, catalog, sources, port=0, chat=None):
+    def __init__(self, host, catalog, sources, port=0, chat=None, store=None):
         ip = ipaddress.ip_address(host)
         if not (ip.is_loopback or valid_address(host)):
             raise ValueError("请选择局域网 IPv4 地址")
         self.catalog, self.sources = catalog, sources
         self.chat = chat if 'codex' in sources else None
+        self.store = store
+        self.state = store.load() if store else {}
         self.lock = threading.Lock()
-        self.ticket = secrets.token_hex(32)
-        self.access = None
-        self.expires = time.monotonic() + 300
-        self.ctx, pin = tls_context(ip)
+        self.access = self.state.get("digest")
+        self.ticket = None if self.access else secrets.token_hex(32)
+        self.ticket_until = time.monotonic() + 300
+        self.last_seen = None
+        self.problem = None
+        if self.store:
+            # Restore account boundaries before accepting the first request.
+            self.catalog.accounts.update({k:tuple(v) for k,v in self.state.get("accounts",{}).items()})
+            self.catalog.index(sources)
+            for kind in sources:
+                # An empty, unavailable or ambiguous source must not be claimed
+                # later by a different account during unattended reconnection.
+                self.catalog.accounts.setdefault(kind, ())
+        self.ctx, pin, self.key_pin = tls_context(ip, self.state)
         super().__init__((host, parse_port(port) if port else 0), Handler)
-        self.qr = f"claudelink://desktop/v1/{host}/{self.server_port}/{pin}/{self.ticket}"
+        self.qr = f"claudelink://desktop/v1/{host}/{self.server_port}/{pin}/{self.ticket}" if self.ticket else None
+        if self.store:
+            self.state.update(version=1,port=self.server_port,sources=sorted(sources),
+                              allow_chat=bool(self.chat),accounts=dict(self.catalog.accounts),paused=False)
+            if self.access:
+                try:
+                    self.store.save(self.state)
+                except Exception:
+                    self.server_close()
+                    raise
+            if self.chat:
+                self.chat.remember = self.remember_request
+                self.chat.seen.update(dict.fromkeys(self.state.get("recent",[])))
+
+    def remember_request(self, key):
+        # Called synchronously before a turn starts, under the server lock.
+        self.state["recent"] = (self.state.get("recent", []) + [key])[-256:]
+        self.store.save(self.state)
+
+    def pair(self):
+        secret = secrets.token_hex(32)
+        checksum = digest(secret)
+        if self.store:
+            self.state["digest"] = checksum
+            self.store.save(self.state)
+        self.access = checksum
+        self.ticket = self.qr = None
+        self.last_seen = time.monotonic()
+        return {"access":secret, "persistent":bool(self.store), "keyPin":self.key_pin}
+
+    def authorized(self, auth, pairing=False):
+        if not re.fullmatch(r"Bearer [0-9a-f]{64}",auth):
+            return False
+        value = auth[7:]
+        if pairing:
+            return bool(self.ticket and time.monotonic()<self.ticket_until
+                        and secrets.compare_digest(value,self.ticket))
+        return bool(self.access and secrets.compare_digest(digest(value),self.access))
 
     def get_request(self):
         sock, addr = super().get_request()
@@ -87,8 +110,8 @@ class DesktopServer(ThreadingHTTPServer):
 
     def stop(self):
         with self.lock:
-            self.ticket = self.access = None
-            self.expires = 0
+            self.ticket = self.access = self.qr = None
+            self.ticket_until = 0
         if self.chat:
             self.chat.close()
         self.shutdown()
@@ -112,15 +135,18 @@ class Handler(BaseHTTPRequestHandler):
         server = self.server
         auth = self.headers.get("Authorization", "")
         with server.lock:
-            token = server.ticket if self.path == "/pair" else server.access
-            if (not token or time.monotonic() >= server.expires or not auth.isascii()
-                    or not secrets.compare_digest(auth, "Bearer " + token)):
+            if not server.authorized(auth, self.path == "/pair"):
                 return self.reply(401, {})
             if self.path == "/pair":
-                server.access = secrets.token_hex(32)
-                server.ticket = None
-                server.expires = time.monotonic() + 8*3600
-                return self.reply(200, {"access":server.access})
+                try:
+                    result = server.pair()
+                except (OSError, ValueError):
+                    server.problem = "未能加密保存配对，请检查 Windows 账户和磁盘权限。"
+                    return self.reply(503,{})
+            else:
+                server.last_seen = time.monotonic()
+        if self.path == "/pair":
+            return self.reply(200,result)
         try:
             if self.path == "/threads":
                 result = server.catalog.index(server.sources)
@@ -140,7 +166,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(404,{})
                 owner = server.catalog.accounts["codex"][1]
                 with server.lock:
-                    if not server.access or time.monotonic() >= server.expires:
+                    if not server.authorized(auth):
                         return self.reply(401,{})
                     result = server.chat.handle(action[2], action[1], body, owner)
                 return self.reply(200,result)
@@ -162,49 +188,46 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     import tkinter as tk
-    from tkinter import ttk, messagebox, filedialog
+    from tkinter import messagebox, filedialog
+    prepare_screen()
     window = tk.Tk()
-    window.title("Claude Link · 桌面对话")
-    window.configure(bg="#f2f2f7")
-    window.resizable(False, False)
-    panel = tk.Frame(window, bg="#ffffff", padx=24, pady=16)
-    panel.pack(padx=16, pady=16)
-    def label(text, size=10, bold=False):
-        widget = tk.Label(panel,text=text,font=("Microsoft YaHei UI",size,"bold" if bold else "normal"),
-                          bg="white",fg="#1c1c1e" if bold else "#53535c",justify="left")
-        widget.pack(anchor="w",pady=4)
-        return widget
-    label("桌面对话", 18, True)
-    label("选择手机通过局域网或 VPN 可访问的电脑地址和 TCP 端口。")
-    addresses = list(dict.fromkeys(a[4][0] for a in socket.getaddrinfo(socket.gethostname(),None,socket.AF_INET)
-                                   if valid_address(a[4][0])))
-    endpoint = tk.Frame(panel,bg="white")
-    endpoint.pack(fill="x",pady=6)
-    host = ttk.Combobox(endpoint,values=addresses,font=("Segoe UI",11),width=19)
-    port = ttk.Entry(endpoint,width=7,font=("Segoe UI",11))
+    try:
+        local = socket.getaddrinfo(socket.gethostname(),None,socket.AF_INET)
+    except OSError:
+        local = []
+    addresses = list(dict.fromkeys(a[4][0] for a in local if valid_address(a[4][0])))
+    view = DesktopView(window,addresses)
+    host,port = view.host,view.port
     port.insert(0,str(DEFAULT_PORT))
-    if addresses:
-        host.current(0)
-    host.pack(side="left",fill="x",expand=True)
-    tk.Label(endpoint,text=" : ",bg="white").pack(side="left")
-    port.pack(side="left")
-    choices = {"chatgpt":tk.BooleanVar(value=True), "codex":tk.BooleanVar(value=True)}
-    checks = [port]
-    for kind, text in [("chatgpt","ChatGPT · 标题、时间与原对话链接"),
-                       ("codex","Codex · 标题、时间与可用的对话正文")]:
-        box = tk.Checkbutton(panel,text=text,variable=choices[kind],bg="white",font=("Microsoft YaHei UI",10))
-        box.pack(anchor="w")
-        checks.append(box)
-    allow_chat = tk.BooleanVar(value=False)
-    chat_box = tk.Checkbutton(panel, text="允许已配对手机在本机 Codex 原对话中发送消息",
-                              variable=allow_chat, bg="white", font=("Microsoft YaHei UI",10))
-    chat_box.pack(anchor="w")
-    checks.append(chat_box)
+    choices,allow_chat = view.choices,view.allow_chat
+    export_button,status = view.export_button,view.status
+    store = PairStore()
+    try:
+        store.acquire()
+    except OSError:
+        messagebox.showerror("无法打开","请检查 Claude Link Desktop 是否已运行，以及本地应用目录是否可写。")
+        window.destroy()
+        return
+    try:
+        saved = store.load()
+    except (OSError,ValueError,TypeError):
+        if not messagebox.askyesno("无法读取配对","无法解密之前的配对。是否清除这台电脑的配对记录并重新扫码？"):
+            window.destroy()
+            return
+        store.revoke()
+        saved = {}
+    if saved:
+        host.set(saved["host"])
+        port.delete(0,"end")
+        port.insert(0,str(saved["port"]))
+        for kind, choice in choices.items():
+            choice.set(kind in saved["sources"])
+        allow_chat.set(saved["allow_chat"])
     catalog = Catalog(Path.home()/".codex")
     def choose_export():
         if catalog.export:
             catalog.export = {}
-            export_button.configure(text="可选 · 载入 ChatGPT 导出文件以查看正文")
+            export_button.configure(text="导入 ChatGPT 正文")
             return
         selected = filedialog.askopenfilename(filetypes=[("ChatGPT 导出文件","*.json *.zip")])
         if not selected:
@@ -212,31 +235,51 @@ def main():
         try:
             catalog.export = load_export(selected,{item["id"] for item in catalog.cloud()})
             choices["chatgpt"].set(True)
-            export_button.configure(text=f"已载入 {len(catalog.export)} 条匹配正文 · 点击移除")
+            export_button.configure(text=f"移除正文（{len(catalog.export)} 条）")
         except Exception:
             messagebox.showerror("无法载入","请选择匹配本机账号的导出 ZIP 或 conversations JSON。对话数据上限为 256 MB。")
-    export_button = ttk.Button(panel,text="可选 · 载入 ChatGPT 导出文件以查看正文",command=choose_export)
-    export_button.pack(fill="x",pady=4)
-    checks.append(export_button)
-    canvas = tk.Canvas(panel,width=300,height=300,bg="white",highlightthickness=0)
-    canvas.pack()
-    status = label("仅在点击开启后共享。请勿转发二维码。")
+    export_button.configure(command=choose_export)
     link = None
-    def close():
-        nonlocal link
+
+    def idle():
+        view.show("paused" if saved else "ready")
+
+    def close(pause=False):
+        nonlocal link,saved
         if link:
-            link.stop()
+            old = link
+            link = None
+            old.stop()
+            if old.state.get("digest") and store.path.exists():
+                saved = old.state
+                if pause:
+                    saved["paused"] = True
+                    try:
+                        store.save(saved)
+                    except OSError:
+                        messagebox.showwarning("共享已停止","无法保存暂停设置，下次打开工具时可能恢复共享。")
+        idle()
+
+    def revoke():
+        nonlocal saved,catalog
+        if not messagebox.askyesno("解除配对？","原手机将无法再读取对话或发送消息。下次连接需要重新扫码。"):
+            return
+        close(pause=True)
+        try:
+            store.revoke()
+        except OSError:
+            return messagebox.showerror("移除失败","共享已停止，但配对记录尚未删除，请检查写入权限。")
+        saved = {}
         allow_chat.set(False)
-        link = None
-        canvas.delete("all")
-        for w in [host,*checks]:
-            w.configure(state="normal")
-        button.configure(text="开启配对")
-        status.configure(text="共享已停止，之前的二维码和连接已失效。")
+        catalog = Catalog(Path.home()/".codex")
+        export_button.configure(text="导入 ChatGPT 正文")
+        idle()
+        status.configure(text="已解除配对。请在自己的手机上重新扫码。")
+
     def toggle():
         nonlocal link
         if link:
-            close()
+            close(pause=True)
             return
         sources = {k for k,v in choices.items() if v.get()}
         if not sources:
@@ -245,10 +288,10 @@ def main():
         if allow_chat.get():
             if "codex" not in sources:
                 return messagebox.showinfo("选择来源","请同时勾选 Codex 对话。")
-            if not messagebox.askokcancel("允许手机续聊？",
-                    "配对手机可以向本机可用的 Codex 原会话发送消息，使用电脑登录账号的额度。"
-                    "Codex 以只读沙箱启动，可能读取电脑文件、调用已配置的工具。"
-                    "需要额外授权的请求会被拒绝。只向自己的手机展示配对码。"):
+            if not saved.get("allow_chat") and not messagebox.askokcancel("允许手机长期续聊？",
+                    "配对手机可向共享的 Codex 原会话发消息并使用电脑账号额度。"
+                    "只读沙箱仍可能读取电脑文件或调用工具，额外授权请求会被拒绝。"
+                    "下次打开工具会沿用此授权。暂停共享后可以取消勾选。"):
                 return
             try:
                 chat = TurnHub(find_codex())
@@ -258,42 +301,39 @@ def main():
             address = host.get().strip()
             if not valid_address(address):
                 raise ValueError
-            link = DesktopServer(address, catalog, sources, parse_port(port.get().strip()), chat=chat)
+            link = DesktopServer(address,catalog,sources,parse_port(port.get().strip()),chat=chat,store=store)
         except (ValueError,OSError):
-            return messagebox.showerror("无法连接","请选择本机的内网或 VPN IPv4 地址，确认端口在 1024 到 65535 之间且未被占用。")
+            idle()
+            status.configure(text="无法开启共享。请检查本机地址、端口和存储权限。")
+            return
         threading.Thread(target=link.serve_forever,daemon=True).start()
-        for w in [host,*checks]:
-            w.configure(state="disabled")
-        code = qrcode.QRCode(border=4)
-        code.add_data(link.qr)
-        pixels = code.get_matrix()
-        scale = 300//len(pixels)
-        start = (300-scale*len(pixels))//2
-        for y, row in enumerate(pixels):
-            for x, cell in enumerate(row):
-                if cell:
-                    a,b = start+x*scale,start+y*scale
-                    canvas.create_rectangle(a,b,a+scale,b+scale,fill="black",width=0)
-        button.configure(text="停止共享")
+        view.show("scan" if link.qr else "paired",code=link.qr,chat=bool(link.chat))
         tick(link)
+
     def tick(server):
         if server is not link:
             return
-        seconds = int(link.expires-time.monotonic())
-        if seconds < 1:
-            close()
-            return
         if link.access:
-            canvas.delete("all")
-            canvas.create_text(150,150,text="已连接 · 可续聊" if link.chat else "已连接 · 只读",fill="#007aff",font=("Microsoft YaHei UI",18,"bold"))
-            status.configure(text=f"剩余 {seconds//60} 分钟。关闭窗口即停止共享。")
+            if view.mode != "paired":
+                view.show("paired",chat=bool(link.chat))
+            recent = link.last_seen and time.monotonic()-link.last_seen < 60
+            activity = "最近 1 分钟有手机访问" if recent else "正在等待手机访问"
+            status.configure(text=activity+"。\n下次打开工具将自动恢复共享。")
         else:
-            status.configure(text=f"在手机「桌面对话」扫码，{seconds} 秒内有效。")
+            seconds = int(link.ticket_until-time.monotonic())
+            if seconds < 1:
+                close()
+                status.configure(text="二维码已过期，请重新开启配对。")
+                return
+            status.configure(text=link.problem or f"手机打开「桌面对话」→「扫码连接电脑」\n二维码剩余 {seconds//60}:{seconds%60:02d}，仅可使用一次")
         window.after(1000,lambda: tick(server))
-    button = tk.Button(panel,text="开启配对",command=toggle,bg="#0066d6",fg="white",relief="flat",
-                       font=("Microsoft YaHei UI",11,"bold"),pady=8)
-    button.pack(fill="x",pady=6)
+
+    view.button.configure(command=toggle)
+    view.revoke_button.configure(command=revoke)
     window.protocol("WM_DELETE_WINDOW",lambda:(close(),window.destroy()))
+    idle()
+    if saved and not saved.get("paused",False):
+        window.after_idle(toggle)
     window.mainloop()
 
 
@@ -303,12 +343,20 @@ if __name__ == "__main__":
         import tkinter as tk
         import zstandard
         from codex_chat import AppServer
+        prepare_screen()
         window = tk.Tk()
         window.withdraw()
         server = DesktopServer("127.0.0.1",Catalog(Path.cwd()),set())
-        qr = qrcode.QRCode()
-        qr.add_data(server.qr)
-        assert qr.get_matrix()
+        view = DesktopView(window,["127.0.0.1"])
+        view.show("ready")
+        view.switches[2][0].invoke()
+        assert view.allow_chat.get()
+        view.show("scan",server.qr)
+        assert all(button.instate(["disabled"]) for button,_ in view.switches)
+        view.show("paired",chat=True)
+        view.show("paused")
+        assert all(not button.instate(["disabled"]) for button,_ in view.switches)
+        window.update_idletasks()
         server.server_close()
         window.destroy()
     else:

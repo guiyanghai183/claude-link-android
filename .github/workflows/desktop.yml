@@ -22,7 +22,7 @@ jobs:
       - name: Test local history, pairing and VPN addresses
         run: python -m unittest discover -s desktop -v
       - name: Package Windows companion
-        run: python -m PyInstaller --noconfirm --onefile --windowed --name ClaudeLink-Desktop desktop/desktop_link.py
+        run: python -m PyInstaller --noconfirm --onefile --windowed --icon desktop/claudelink.ico --name ClaudeLink-Desktop desktop/desktop_link.py
       - name: Check packaged startup and QR generation
         run: python -c "import subprocess; subprocess.run(['dist/ClaudeLink-Desktop.exe', '--self-test'], check=True, timeout=60)"
       - uses: actions/upload-artifact@v7

@@ -67,6 +67,10 @@ internal fun DesktopHistory(vm: AppViewModel) {
     val colors = MaterialTheme.colorScheme
     var pair by remember { mutableStateOf<DesktopPair?>(null) }
     var pending by remember { mutableStateOf<DesktopPair?>(null) }
+    var redeem by remember { mutableStateOf<DesktopPair?>(null) }
+    var forget by remember { mutableStateOf(false) }
+    var editAddress by remember { mutableStateOf(false) }
+    var retry by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf("全部") }
     var index by remember { mutableStateOf<DesktopIndex?>(null) }
@@ -97,24 +101,31 @@ internal fun DesktopHistory(vm: AppViewModel) {
             error = null
         } else vm.desktopVisible = false
     }
+    LaunchedEffect(retry, busy, editAddress, forget, pending) {
+        if (retry && !busy && !editAddress && !forget && pending == null) {
+            delay(8000)
+            reload++
+        }
+    }
     LaunchedEffect(reload,thread,offset) {
+        retry = false
         busy = true
         error = null
         val selected = thread
         val page = offset
         try {
-            val target = pending
+            val target = redeem
             if (target != null) {
                 val fresh = withContext(Dispatchers.IO) { target.routedBy(openDesktop).redeem() }
                 vault.saveSecret(PAIR_KEY,fresh.encode())
                 pair = fresh
-                pending = null
+                redeem = null
                 index = null
                 query = ""
                 category = "全部"
             }
             val active = pair ?: withContext(Dispatchers.IO) {
-                vault.loadSecret(PAIR_KEY)?.let { DesktopPair.parse(it.decodeToString()).routedBy(openDesktop) }
+                vault.loadSecret(PAIR_KEY)?.let { DesktopPair.restore(it.decodeToString()).routedBy(openDesktop) }
             } ?: return@LaunchedEffect
             pair = active
             if (selected == null) {
@@ -127,13 +138,15 @@ internal fun DesktopHistory(vm: AppViewModel) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val address = (pending ?: pair)?.let { it.host + ":" + it.port }.orEmpty()
-            pending = null
+            val address = (redeem ?: pair)?.let { it.host + ":" + it.port }.orEmpty()
+            retry = redeem == null && pair != null && e is java.io.IOException &&
+                e !is DesktopRejected && e !is javax.net.ssl.SSLException
+            redeem = null
             error = when {
-                e is javax.net.ssl.SSLException -> "电脑证书已变化，请重新扫码"
-                e is java.io.IOException && e.message?.startsWith("配对已过期") == true -> e.message
-                e is java.net.SocketTimeoutException || e is java.net.ConnectException || e is java.net.NoRouteToHostException ->
-                    "无法连接 $address 。请确认电脑已开启共享，VPN 允许 Claude Link 访问该地址和端口，Windows 防火墙允许本次连接。"
+                e is javax.net.ssl.SSLException -> "无法核对电脑身份，请检查地址或重新配对"
+                e is DesktopRejected -> e.message
+                retry -> "暂时连不上 $address，已保留配对，将自动重试。请检查电脑共享和 VPN。"
+                e is java.io.IOException -> "无法连接 $address，请检查电脑和 VPN 后重试。"
                 else -> "暂时无法读取电脑记录，请检查局域网或 VPN 连接后刷新。"
             }
         } finally { busy = false }
@@ -175,16 +188,11 @@ internal fun DesktopHistory(vm: AppViewModel) {
                     TextButton({ launcher.launch(claudeLinkHandoffScanOptions().setPrompt("扫描电脑上的配对码")) },
                         enabled = !busy) { Text(if (pair == null) "扫码连接电脑" else "重新配对") }
                     Spacer(Modifier.weight(1f))
-                    if (pair != null) TextButton({
-                        vault.deleteSecret(PAIR_KEY)
-                        pair = null
-                        index = null
-                        query = ""
-                        error = null
-                    },enabled = !busy) { Text("断开电脑",color = colors.error) }
+                    if (pair?.persistent == true) TextButton({ editAddress = true },enabled = !busy) { Text("更改地址") }
+                    if (pair != null) TextButton({ forget = true },enabled = !busy) { Text("忘记电脑",color = colors.error) }
                 }
                 if (pair != null) {
-                    Text("已配对 · " + pair!!.host + ":" + pair!!.port,
+                    Text((if (pair!!.persistent) "长期配对 · " else "旧版配对 · ") + pair!!.host + ":" + pair!!.port,
                         color = colors.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp))
                     SearchBarField(query,"搜索桌面对话") { query = it }
                     Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -215,7 +223,7 @@ internal fun DesktopHistory(vm: AppViewModel) {
                 val visible = remember(messages,live) { withLiveMessages(messages,live) }
                 if (visible.isEmpty() && !busy && error == null) Text("暂时没有可显示的历史正文。")
                 if (selected.kind == "codex" && !canSend) {
-                    Text("只读连接。要发消息，请在新版电脑工具中勾选允许续聊，重新开启配对并扫码。",
+                    Text("只读连接。要发消息，请在电脑端暂停共享，勾选允许续聊并恢复共享，再刷新列表。",
                         fontSize = 12.sp, color = colors.onSurfaceVariant, modifier = Modifier.padding(vertical = 6.dp))
                 }
                 LazyColumn(Modifier.weight(1f),state = messagesState,reverseLayout = true,
@@ -246,10 +254,63 @@ internal fun DesktopHistory(vm: AppViewModel) {
             }
         }
     }
+    if (forget) AlertDialog(
+        onDismissRequest = { forget = false },
+        title = { Text("忘记这台电脑？") },
+        text = { Text("这会删除手机上的配对凭据。下次连接前，需在电脑端解除原配对并重新扫码。") },
+        confirmButton = { TextButton({
+            vault.deleteSecret(PAIR_KEY)
+            retry = false
+            pair = null
+            index = null
+            error = null
+            query = ""
+            forget = false
+        }) { Text("忘记电脑",color = colors.error) } },
+        dismissButton = { TextButton({ forget = false }) { Text("取消") } })
+    if (editAddress) pair?.let { old ->
+        val scope = rememberCoroutineScope()
+        var host by remember { mutableStateOf(old.host) }
+        var port by remember { mutableStateOf(old.port.toString()) }
+        var checking by remember { mutableStateOf(false) }
+        var reason by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { if (!checking) editAddress = false },
+            title = { Text("更改电脑地址") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("只连接已配对的电脑。验证成功后才会保存新地址。",fontSize = 14.sp)
+                OutlinedTextField(host,{ host = it },label = { Text("内网或 VPN 地址") },
+                    singleLine = true,enabled = !checking)
+                OutlinedTextField(port,{ port = it },label = { Text("端口") },
+                    singleLine = true,enabled = !checking)
+                if (checking) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (reason.isNotEmpty()) Text(reason,color = colors.error,fontSize = 13.sp)
+            } },
+            confirmButton = { TextButton({
+                checking = true
+                scope.launch {
+                    try {
+                        val target = old.atAddress(host,port)
+                        val updated = withContext(Dispatchers.IO) { target.index() }
+                        vault.saveSecret(PAIR_KEY,target.encode())
+                        pair = target
+                        index = updated
+                        error = null
+                        retry = false
+                        editAddress = false
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        reason = "地址不可用或电脑身份不匹配，原配对已保留。"
+                    } finally { checking = false }
+                }
+            },enabled = !checking) { Text("验证并保存") } },
+            dismissButton = { TextButton({ editAddress = false },enabled = !checking) { Text("取消") } })
+    }
     pending?.let { target ->
         if (!busy) AlertDialog(onDismissRequest = { pending = null },title = { Text("连接这台电脑？") },
-            text = { Text("地址 " + target.host + ":" + target.port + "。只扫描自己电脑生成的二维码。连接最长保留 8 小时。") },
-            confirmButton = { TextButton({ reload++ }) { Text("连接") } },
+            text = { Text("地址 " + target.host + ":" + target.port + "。请确认是自己的电脑。新版电脑工具会记住这部手机，直至主动解除配对。") },
+            confirmButton = { TextButton({ redeem = target; pending = null; reload++ }) { Text("连接") } },
             dismissButton = { TextButton({ pending = null }) { Text("取消") } })
     }
 }

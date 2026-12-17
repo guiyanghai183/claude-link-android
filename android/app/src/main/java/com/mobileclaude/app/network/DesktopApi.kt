@@ -17,6 +17,10 @@ private val hexPattern = Regex("[0-9a-f]{64}")
 
 internal class DesktopPair private constructor(val host: String, val port: Int, val pin: String, val secret: String) {
     companion object {
+        private const val STORED = "paired-key/"
+        fun restore(value: String): DesktopPair =
+            parse(value.removePrefix(STORED)).apply { persistent = value.startsWith(STORED) }
+
         private const val PREFIX = "claudelink://desktop/v1/"
         fun parse(value: String): DesktopPair {
             require(value.startsWith(PREFIX) && value.length < 220)
@@ -42,13 +46,29 @@ internal class DesktopPair private constructor(val host: String, val port: Int, 
 
     fun routedBy(opener: (URL) -> HttpsURLConnection) = apply { open = opener }
 
+    var persistent = false
+        private set
+
     fun redeem(): DesktopPair {
-        val token = request("/pair").getString("access")
+        val result = request("/pair")
+        val token = result.getString("access")
         require(hexPattern.matches(token))
-        return DesktopPair(host, port, pin, token).routedBy(open)
+        // The first handshake pins the entire QR certificate. Later ones can
+        // follow renewed certificates signed with the original desktop key.
+        val durable = result.optBoolean("persistent",false)
+        val trustedPin = if (durable) result.getString("keyPin") else pin
+        require(hexPattern.matches(trustedPin))
+        return DesktopPair(host,port,trustedPin,token).routedBy(open).also { it.persistent = durable }
     }
 
-    fun encode() = (PREFIX + listOf(host, port, pin, secret).joinToString("/")).toByteArray()
+    fun atAddress(newHost: String,newPort: String): DesktopPair {
+        require(persistent)
+        return restore(STORED + PREFIX + listOf(newHost.trim(),newPort.trim(),pin,secret).joinToString("/"))
+            .routedBy(open)
+    }
+
+    fun encode() = ((if (persistent) STORED else "") + PREFIX +
+        listOf(host, port, pin, secret).joinToString("/")).toByteArray()
 
     private val context by lazy {
         val expected = pin.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
@@ -59,7 +79,7 @@ internal class DesktopPair private constructor(val host: String, val port: Int, 
             }
             override fun checkServerTrusted(chain: Array<X509Certificate>, auth: String) {
                 val leaf = chain.firstOrNull() ?: throw CertificateException()
-                val received = MessageDigest.getInstance("SHA-256").digest(leaf.encoded)
+                val received = MessageDigest.getInstance("SHA-256").digest(if (persistent) leaf.publicKey.encoded else leaf.encoded)
                 if (!MessageDigest.isEqual(expected,received)) throw CertificateException("电脑证书不匹配")
                 leaf.checkValidity()
             }
@@ -86,8 +106,8 @@ internal class DesktopPair private constructor(val host: String, val port: Int, 
             }
             when (conn.responseCode) {
                 200 -> Unit
-                401 -> throw IOException("配对已过期，请在电脑上重新开启配对")
-                403 -> throw DesktopRejected("电脑没有开放续聊权限，请重新配对")
+                401 -> throw DesktopRejected("配对已解除或二维码已失效，请在电脑上重新配对")
+                403 -> throw DesktopRejected("电脑没有开放续聊权限，请在电脑上检查共享设置")
                 404 -> throw DesktopRejected("对话已不可用，请刷新列表")
                 400 -> throw DesktopRejected("消息无效或太长")
                 409 -> {

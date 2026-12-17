@@ -110,14 +110,15 @@ internal fun DesktopComposer(
                     break
                 }
                 failures++
-                if (failures >= 3) {
+                if (failures >= 3 && action != null) {
                     failure = if (action?.action == "send") "尚未确认送达，重试会沿用同一消息编号。" else "与电脑的连接中断。"
                     retry = action
                     submitting = false
                     break
                 }
                 failure = "连接中断，正在重连…"
-                delay(900L*failures)
+                if (action == null) submitting = false
+                delay(900L*failures.coerceAtMost(10))
             }
         }
     }

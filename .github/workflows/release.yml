@@ -105,7 +105,7 @@ jobs:
             --arg versionName "$VERSION_NAME" \
             --arg apkUrl "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG_NAME/$APK_NAME" \
             --arg sha256 "$SHA256" \
-            --arg releaseNotes "支持在 Claude Link 内继续桌面 Codex 原会话、查看流式回答和停止生成。请更新 Windows 工具并勾选允许手机发送消息，重新扫码配对。默认只读。" \
+            --arg releaseNotes "桌面对话支持长期配对。请同时更新 Windows 工具并扫码一次，重启或 VPN 重连后无需再扫。新版桌面界面支持暂停共享、解除配对，手机可更改电脑地址。" \
             '{versionCode:$versionCode,versionName:$versionName,apkUrl:$apkUrl,sha256:$sha256,releaseNotes:$releaseNotes}' \
             > latest.json
           echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"

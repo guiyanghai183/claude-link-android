@@ -136,5 +136,6 @@ class DesktopTests(unittest.TestCase):
         token = body['access']
         self.assertEqual(request('/threads',token)[1]['threads'][0]['id'], self.cloud)
         self.assertEqual(request('/codex/'+self.ident+'/0',token)[0],404)
-        server.expires = 0
-        self.assertEqual(request('/threads',token)[0],401)
+        server.ticket_until = 0
+        self.assertEqual(request('/threads',token)[0],200)
+        self.assertEqual(request('/threads',initial)[0],401)

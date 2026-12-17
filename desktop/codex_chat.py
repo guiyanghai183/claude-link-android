@@ -252,7 +252,8 @@ class TurnHub:
         self.exe, self.factory = exe, factory
         self.lock = threading.Lock()
         self.last = {}
-        self.seen = set()
+        self.seen = {}
+        self.remember = None
         self.closed = False
 
     def handle(self, action, ident, body, owner):
@@ -279,9 +280,11 @@ class TurnHub:
                 raise ChatError("该消息已经处理，请刷新列表。")
             if any(t.snapshot()["status"] == "running" for t in self.last.values()):
                 raise ChatError("电脑正在处理一条手机消息，请等待完成。")
+            if self.remember:
+                self.remember(key)
             if len(self.seen) >= 2000:
-                raise ChatError("本次连接的消息数量已达上限，请重新配对。")
-            self.seen.add(key)
+                self.seen.pop(next(iter(self.seen)))
+            self.seen[key] = None
             self.last.pop(ident,None)
             if len(self.last) >= 24:
                 self.last.pop(next(iter(self.last)))
