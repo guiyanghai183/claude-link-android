@@ -11,7 +11,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
@@ -234,9 +233,17 @@ internal fun DesktopHistory(vm: AppViewModel) {
                             Surface(shape = RoundedCornerShape(18.dp),color = if (mine) colors.primaryContainer else colors.surface,
                                 modifier = Modifier.fillMaxWidth(if (mine) .88f else .97f)) {
                                 Column(Modifier.padding(14.dp)) {
-                                    Text(if (mine) "你" else if (selected.kind == "chatgpt") "ChatGPT" else "Codex",fontSize = 12.sp,fontWeight = FontWeight.Bold)
-                                    if (mine) {
-                                        SelectionContainer { Text(message.text,fontSize = 15.sp,lineHeight = 23.sp) }
+                                    var selecting by remember(message.text) { mutableStateOf(false) }
+                                    Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
+                                        Text(if (mine) "你" else if (selected.kind == "chatgpt") "ChatGPT" else "Codex",
+                                            Modifier.weight(1f),fontSize = 12.sp,fontWeight = FontWeight.Bold)
+                                        if (!mine) TextButton({ selecting = !selecting },
+                                            contentPadding = PaddingValues(horizontal = 8.dp,vertical = 0.dp)) {
+                                            Text(if (selecting) "返回排版" else "选译",fontSize = 12.sp)
+                                        }
+                                    }
+                                    if (mine || selecting) {
+                                        ReadingText(message.text)
                                     } else {
                                         ReplyMarkdown(message.text)
                                     }

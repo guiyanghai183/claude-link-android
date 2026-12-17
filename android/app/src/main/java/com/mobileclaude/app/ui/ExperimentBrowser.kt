@@ -5,7 +5,6 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
@@ -368,12 +367,17 @@ private fun TextResults(vm: AppViewModel, samples: List<Rollout>) {
             TextButton({ vm.labSample = matches[position+1].id },enabled = position < matches.lastIndex) { Text("下一条") }
         }
         Panel {
-            Caption("输入" + chosen.kind.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty())
-            SelectionContainer { Text(chosen.prompt, fontSize = 15.sp,lineHeight = 23.sp) }
+            Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    Caption("题目" + chosen.kind.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty())
+                }
+                TranslateQuestion(chosen.prompt)
+            }
+            ReadingText(chosen.prompt,font = 16)
             if (chosen.reference.isNotBlank()) {
                 HorizontalDivider()
                 Caption("参考答案")
-                SelectionContainer { Text(chosen.reference,fontSize = 14.sp) }
+                ReadingText(chosen.reference,font = 14)
             }
         }
         val baseline = versions.firstOrNull { it.step < step }
@@ -385,12 +389,12 @@ private fun TextResults(vm: AppViewModel, samples: List<Rollout>) {
                 Panel {
                     Text("模型回答 · Step ${row.step}",color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.SemiBold)
-                    SelectionContainer { Text(row.response.ifBlank { "（空回答）" },fontSize = 15.sp,lineHeight = 23.sp) }
+                    ReadingText(row.response.ifBlank { "（空回答）" })
                     if (row.scores.isNotEmpty()) Stats(row.scores)
                     if (row.evidence.isNotBlank()) {
                         var expanded by remember(row) { mutableStateOf(false) }
                         TextButton({ expanded = !expanded }) { Text(if (expanded) "收起证据" else "查看证据与工具输出") }
-                        if (expanded) SelectionContainer { Text(row.evidence, fontSize = 13.sp, lineHeight = 19.sp) }
+                        if (expanded) ReadingText(row.evidence,font = 13)
                     }
                 }
             }

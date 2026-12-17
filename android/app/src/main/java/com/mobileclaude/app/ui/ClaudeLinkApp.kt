@@ -235,6 +235,7 @@ private fun ServerLanding(viewModel: AppViewModel) {
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item { DesktopEntry { viewModel.desktopVisible = true } }
+            item { TranslationEntry() }
             if (viewModel.profiles.isEmpty()) {
                 item { EmptyServersCard { viewModel.addServerVisible = true } }
             }
@@ -843,14 +844,8 @@ private fun RemoteFilePreviewSheet(viewModel: AppViewModel) {
                                 contentPadding = PaddingValues(16.dp),
                             ) {
                                 item {
-                                    SelectionContainer {
-                                        Text(
-                                            viewModel.remoteFilePreviewText.orEmpty(),
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 12.sp,
-                                            lineHeight = 18.sp,
-                                        )
-                                    }
+                                    ReadingText(viewModel.remoteFilePreviewText.orEmpty(),font = 12,
+                                        monospace = true,formulas = false)
                                 }
                             }
                         }

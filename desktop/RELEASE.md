@@ -1,4 +1,10 @@
-## Android 0.4.6
+## Android 0.4.7
+
+- 在“服务器 → 划词翻译”手动保存阿里云百炼北京地域的 API Key。本包不含预置密钥。仅主动翻译时调用 Qwen3.7-Flash，使用个人 API 额度。
+- 长按英文题目选择文字，点“翻译”。点题目右侧的“译”可以翻译整题。译文可复制，原文与译文均支持公式排版。
+- 参考答案、模型回答及文本预览支持划词。桌面对话的助手消息可先点“选译”。
+
+### 手机曲线
 
 手机曲线适配窄屏、横屏和系统大字号。打开曲线后点“全屏”，单指横向拖动读数，双指缩放或平移。用箭头精确选择相邻采样点，点“全程”恢复。放大只查看已有采样点，不补造数据。
 
@@ -10,4 +16,4 @@
 
 安装后请重新连接 SSH 服务器，同步应用内置的读取程序。无需更新 Windows 工具或重新配对。Windows 工具未做代码签名。安装文件校验值见 SHA256SUMS.txt。
 
-[实验目录与格式说明](https://github.com/guiyanghai183/claude-link-android/blob/v0.4.6/docs/EXPERIMENTS.md)
+[实验目录与格式说明](https://github.com/guiyanghai183/claude-link-android/blob/v0.4.7/docs/EXPERIMENTS.md)

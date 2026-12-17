@@ -105,7 +105,7 @@ jobs:
             --arg versionName "$VERSION_NAME" \
             --arg apkUrl "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG_NAME/$APK_NAME" \
             --arg sha256 "$SHA256" \
-            --arg releaseNotes "手机曲线支持全屏、双指缩放和平移、单指读数及逐点查看。刻度和指标卡片适配窄屏、横屏与大字号。连接服务器后可查看 W&B 指标、评估视频及同题回答。" \
+            --arg releaseNotes "新增划词翻译及整题翻译，原文和译文支持公式排版。在“服务器 → 划词翻译”填入百炼北京地域 API Key。训练曲线支持全屏和双指缩放。" \
             '{versionCode:$versionCode,versionName:$versionName,apkUrl:$apkUrl,sha256:$sha256,releaseNotes:$releaseNotes}' \
             > latest.json
           echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
