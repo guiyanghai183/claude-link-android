@@ -174,7 +174,7 @@ data class GpuSnapshot(
     val queue: GpuQueueSnapshot,
 )
 
-enum class MainTab { CHATS, CODEX, YANJI, FILES, GPU, SERVERS }
+enum class MainTab { CHATS, CODEX, CURVES, FILES, GPU, SERVERS }
 
 sealed interface TerminalStatus {
     data object Disconnected : TerminalStatus

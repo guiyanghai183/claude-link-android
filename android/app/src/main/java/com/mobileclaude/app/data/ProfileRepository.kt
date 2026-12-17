@@ -71,6 +71,13 @@ class ProfileRepository(context: Context) {
     fun lastSelectedTab(profileId: String): MainTab? = preferences
         .getString(lastSelectedTabKey(profileId), null)
         ?.let { saved -> runCatching { MainTab.valueOf(saved) }.getOrNull() }
+        ?.takeUnless { it == MainTab.CHATS || it == MainTab.SERVERS }
+
+    fun lastResultPath(id: String): String? = preferences.getString("results_$id", null)
+
+    fun rememberResultPath(id: String, path: String) {
+        preferences.edit().putString("results_$id", path).apply()
+    }
 
     fun setLastSelectedTab(profileId: String, tab: MainTab) {
         preferences.edit().putString(lastSelectedTabKey(profileId), tab.name).apply()
@@ -95,6 +102,7 @@ class ProfileRepository(context: Context) {
             if (lastConnectedProfileId() == id) remove(LAST_CONNECTED_PROFILE_KEY)
             remove(lastCodexWindowKey(id))
             remove(lastSelectedTabKey(id))
+            remove("results_$id")
         }.apply()
     }
 

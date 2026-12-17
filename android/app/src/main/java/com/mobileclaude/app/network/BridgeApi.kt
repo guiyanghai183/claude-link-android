@@ -191,6 +191,10 @@ class BridgeApi(private val localPort: Int) {
         }.orEmpty()
     }
 
+    fun curves(path: String) = com.mobileclaude.app.data.parseCurves(
+        request("GET", "/v1/files/curves?path=" + encodeQueryParameter(path))
+    )
+
     fun fileListing(path: String? = null): RemoteFileListing {
         val suffix = path
             ?.takeIf { it.isNotBlank() }

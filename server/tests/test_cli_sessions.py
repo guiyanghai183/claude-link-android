@@ -49,7 +49,7 @@ class CliSessionTests(unittest.TestCase):
         self.store.connection().close()
         self.temp.cleanup()
 
-    def test_mixed_windows_share_limit_and_keep_independent_qoder_session_ids(self):
+    def test_mixed_windows_have_separate_limits_and_keep_independent_qoder_session_ids(self):
         windows = [self.store.create_chat(str(self.project), mode=mode)
                    for mode in ["codex", "qodercn"] * 3]
         qoder = [window for window in windows if window["mode"] == "qodercn"]
@@ -57,6 +57,9 @@ class CliSessionTests(unittest.TestCase):
         self.assertEqual(len({window["cliSessionId"] for window in qoder}), 3)
         self.assertTrue(all(window["pinned"] for window in windows))
         self.assertEqual(self.store.connection().execute("SELECT COUNT(*) FROM claude_sessions").fetchone()[0], 0)
+        for mode in ("codex", "qodercn"):
+            for _ in range(3):
+                self.store.create_chat(str(self.project), mode=mode)
         with self.assertRaisesRegex(ValueError, "最多只能创建 6 个"):
             self.store.create_chat(str(self.project), mode="qodercn")
         duplicate = self.store.create_chat(str(self.project), mode="qodercn", cli_session_id=qoder[0]["cliSessionId"])
@@ -285,7 +288,7 @@ class CliSessionHttpTests(unittest.TestCase):
         session_id = str(uuid.uuid4())
         write_session(self.home, "qodercn", session_id, self.project)
         for _ in range(6):
-            self.state.store.create_chat(str(self.project), mode="codex")
+            self.state.store.create_chat(str(self.project), mode="qodercn")
         with patch("mobile_claude_server.active_cli_session_ids", return_value={session_id}), patch("mobile_claude_server.attach_live_cli_terminal") as attach:
             status, _ = self.request("POST", "/v1/chats", {"mode": "qodercn", "resumeSessionId": session_id})
         self.assertEqual(status, 400)

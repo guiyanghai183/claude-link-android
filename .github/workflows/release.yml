@@ -91,7 +91,7 @@ jobs:
             --arg versionName "$VERSION_NAME" \
             --arg apkUrl "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG_NAME/$APK_NAME" \
             --arg sha256 "$SHA256" \
-            --arg releaseNotes "v0.3.35 正式更新发布，包含已完成的 CLI 悬浮菜单和原终端接入功能。顶部仅占一行，点击右上角菜单进行新增、恢复和扫码，点击窗口名切换窗口。支持接入正在使用的 Codex / Qoder CN，保留原进程、断线重连和移除后再次接入。沿用 UUID 与消息提交修复、历史对话恢复及应用内研记。" \
+            --arg releaseNotes "聚焦 Codex 新对话与历史续聊，提供独立的算力、训练曲线和实验结果页面。支持日志选指标、点按读数、视频播放和图片缩放。" \
             '{versionCode:$versionCode,versionName:$versionName,apkUrl:$apkUrl,sha256:$sha256,releaseNotes:$releaseNotes}' \
             > latest.json
           echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"

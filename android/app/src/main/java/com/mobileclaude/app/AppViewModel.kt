@@ -23,6 +23,7 @@ import com.mobileclaude.app.data.GpuSnapshot
 import com.mobileclaude.app.data.MainTab
 import com.mobileclaude.app.data.ProfileRepository
 import com.mobileclaude.app.data.RemoteDirectory
+import com.mobileclaude.app.data.isCurveFile
 import com.mobileclaude.app.data.RemoteFileEntry
 import com.mobileclaude.app.data.RemoteFileListing
 import com.mobileclaude.app.data.ServerProfile
@@ -76,6 +77,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var connectionHealthJob: Job? = null
     private var networkValidationJob: Job? = null
     private var folderSuggestionJob: Job? = null
+    private var listingJob: Job? = null
+    private var previewJob: Job? = null
     private var remoteSuggestionJob: Job? = null
     private var terminalReaderJob: Job? = null
     private var terminalPersistJob: Job? = null
@@ -113,7 +116,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var activeChat by mutableStateOf<ChatDetail?>(null)
         private set
-    var selectedTab by mutableStateOf(MainTab.CHATS)
+    var selectedTab by mutableStateOf(MainTab.CODEX)
         private set
     val pendingWebAttachment: WebAttachment?
         get() = activeChat?.chat?.id?.let(pendingWebAttachments::get)
@@ -135,7 +138,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     var updateState by mutableStateOf<UpdateState>(UpdateState.Idle)
         private set
     val codexWindows: List<ChatSummary>
-        get() = chats.filter(ChatSummary::isCliWindow)
+        get() = chats.filter { it.mode == "codex" }
     val projectChats: List<ChatSummary>
         get() = chats.filterNot(ChatSummary::isCliWindow)
     var activeCodexWindowId by mutableStateOf<String?>(null)
@@ -206,7 +209,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             connectivityManager?.registerDefaultNetworkCallback(networkCallback)
             connectivityManager != null
         }.getOrDefault(false)
-        checkForUpdates(silent = true)
+        if (!BuildConfig.APPLICATION_ID.endsWith(".lab")) checkForUpdates(silent = true)
         restoreLastConnectedProfile()
     }
 
@@ -442,6 +445,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectTab(tab: MainTab) {
         if (selectedTab == tab) return
+        if (tab != MainTab.CODEX) dismissCliSessionPicker()
         val previous = selectedTab
         selectedTab = tab
         activeProfile?.id?.let { profileRepository.setLastSelectedTab(it, tab) }
@@ -464,7 +468,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             pollJob = null
         }
         if (tab == MainTab.CODEX && activeCodexWindowId != null) reconnectCodexWindow()
-        if (tab == MainTab.FILES && remoteFileListing == null) refreshRemoteFiles()
+
     }
 
     fun deleteProfile(profile: ServerProfile) {
@@ -497,11 +501,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun createCodexWindow() = createCliWindow("codex")
-
-    fun createQodercnWindow() = createCliWindow("qodercn")
-
-    private fun createCliWindow(mode: String) {
+    fun createCodexWindow() {
         if (codexWindows.size >= MAX_CODEX_WINDOWS) {
             errorMessage = "命令行窗口最多只能创建 $MAX_CODEX_WINDOWS 个"
             return
@@ -511,7 +511,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             runTask {
                 val home = (connectionStatus as? ConnectionStatus.Connected)?.health?.home
                     ?: error("服务器尚未连接")
-                val created = callBridge { it.createChat(home, clientChatId, mode) }
+                val created = callBridge { it.createChat(home, clientChatId, "codex") }
                 refreshChatsInternal()
                 activeCodexWindowId = created.id
                 selectedTab = MainTab.CODEX
@@ -522,7 +522,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun showCliSessionPicker(mode: String) {
-        require(mode == "codex" || mode == "qodercn")
+        require(mode == "codex")
         cliSessionPickerGeneration += 1
         val generation = cliSessionPickerGeneration
         cliSessionPickerMode = mode
@@ -551,6 +551,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun restoreCliSession(session: CliSession) {
+        if (session.mode != "codex") return
         dismissCliSessionPicker()
         val existing = session.windowId?.let { id -> codexWindows.firstOrNull { it.id == id } }
         if (existing != null) {
@@ -1380,21 +1381,37 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         browseRemoteFiles(remoteFileListing?.path)
     }
 
-    fun browseRemoteFiles(path: String? = null) {
+    fun loadResultDirectory() {
+        if (remoteFileListing != null || remoteFilesBusy) return
+        browseRemoteFiles(activeProfile?.id?.let(profileRepository::lastResultPath), fallbackHome = true)
+    }
+
+    fun browseRemoteFiles(path: String? = null, fallbackHome: Boolean = false) {
+        val profile = activeProfile ?: return
         if (remoteFilesBusy) return
-        remoteSuggestionJob?.cancel()
-        remotePathSuggestions = emptyList()
-        viewModelScope.launch {
+        clearRemotePathSuggestions()
+        listingJob = viewModelScope.launch {
             remoteFilesBusy = true
             try {
-                remoteFileListing = callBridge { it.fileListing(path) }
-            } catch (error: Throwable) {
+                val listing = try {
+                    callBridge { it.fileListing(path) }
+                } catch (e: Exception) {
+                    if (e is CancellationException || !fallbackHome || path == null) throw e
+                    callBridge { it.fileListing() }
+                }
+                if (isActive && activeProfile?.id == profile.id) {
+                    remoteFileListing = listing
+                    profileRepository.rememberResultPath(profile.id, listing.path)
+                }
+            } catch (error: Exception) {
                 if (error !is CancellationException) errorMessage = error.userMessage()
             } finally {
-                remoteFilesBusy = false
+                if (activeProfile?.id == profile.id) remoteFilesBusy = false
             }
         }
     }
+
+    suspend fun curves(path: String) = callBridge { it.curves(path) }
 
     fun suggestRemotePath(path: String) {
         remoteSuggestionJob?.cancel()
@@ -1416,16 +1433,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         remotePathSuggestions = emptyList()
     }
 
-    fun openRemoteFile(entry: RemoteFileEntry) {
+    fun openRemoteFile(entry: RemoteFileEntry, raw: Boolean = false) {
         if (entry.isDirectory) {
             browseRemoteFiles(entry.path)
             return
         }
+        previewJob?.cancel()
         remoteFilePreview = entry
         remoteFilePreviewBitmap = null
         remoteFilePreviewText = null
         remoteFilePreviewError = null
-        if (entry.mimeType.startsWith("video/")) {
+        if ((!raw && entry.isCurveFile()) || entry.mimeType.startsWith("video/")) {
             remoteFilePreviewBusy = false
             return
         }
@@ -1434,7 +1452,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val previewPath = entry.path
-        viewModelScope.launch {
+        previewJob = viewModelScope.launch {
             remoteFilePreviewBusy = true
             try {
                 if (entry.isPreviewableImage()) {
@@ -1459,6 +1477,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissRemoteFilePreview() {
+        previewJob?.cancel()
         remoteFilePreview = null
         remoteFilePreviewBitmap = null
         remoteFilePreviewText = null
@@ -1564,6 +1583,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun clearRemoteFileState() {
+        listingJob?.cancel()
+        previewJob?.cancel()
         remoteSuggestionJob?.cancel()
         remoteSuggestionJob = null
         remotePathSuggestions = emptyList()
@@ -1601,9 +1622,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun restoreProfileNavigation() {
         val profileId = activeProfile?.id ?: return
-        if (selectedTab != MainTab.YANJI) {
-            selectedTab = profileRepository.lastSelectedTab(profileId) ?: MainTab.CHATS
-        }
+        selectedTab = profileRepository.lastSelectedTab(profileId) ?: MainTab.CODEX
         if (selectedTab == MainTab.CODEX) {
             activeCodexWindow?.let { startCodexTerminal(it.id, it.projectPath) }
         }
@@ -1817,9 +1836,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
             profileId?.let { profileRepository.setLastCodexWindowId(it, activeCodexWindowId) }
         }
-        if (selectedTab != MainTab.YANJI) {
-            activeProfile?.id?.let { profileId ->
-                selectedTab = profileRepository.lastSelectedTab(profileId) ?: selectedTab
+        activeProfile?.id?.let { profileId ->
+            if (selectedTab == MainTab.CODEX) {
+                selectedTab = profileRepository.lastSelectedTab(profileId) ?: MainTab.CODEX
             }
         }
         if (selectedTab == MainTab.CODEX) {
@@ -1909,7 +1928,7 @@ private fun RemoteFileEntry.isPreviewableImage(): Boolean = mimeType.startsWith(
 
 private fun RemoteFileEntry.isPreviewableText(): Boolean = mimeType.startsWith("text/") ||
     name.substringAfterLast('.', "").lowercase() in setOf(
-        "txt", "md", "log", "csv", "tsv", "json", "jsonl", "xml", "yaml", "yml",
+        "txt", "md", "log", "csv", "tsv", "json", "jsonl", "ndjson", "xml", "yaml", "yml",
         "py", "kt", "java", "js", "ts", "tsx", "jsx", "html", "css", "sh", "ini", "cfg",
     )
 

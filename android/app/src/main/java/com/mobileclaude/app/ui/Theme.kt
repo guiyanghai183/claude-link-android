@@ -19,12 +19,12 @@ val Mint = Color(0xFF2ED4A7)
 val WarmOrange = Color(0xFFFF9F0A)
 
 private val LightColors = lightColorScheme(
-    primary = AppleBlue,
+    primary = Color(0xFF0066D6),
     onPrimary = Color.White,
     primaryContainer = Color(0xFFDDEEFF),
     onPrimaryContainer = Color(0xFF003A69),
     secondary = Mint,
-    background = Color(0xFFF5F5F7),
+    background = Color(0xFFF2F2F7),
     onBackground = Color(0xFF1C1C1E),
     surface = Color.White,
     onSurface = Color(0xFF1C1C1E),

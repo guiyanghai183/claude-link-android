@@ -19,10 +19,11 @@ android {
 
     defaultConfig {
         applicationId = "com.mobileclaude.app"
+        manifestPlaceholders["appLabel"] = "Claude Link"
         minSdk = 26
         targetSdk = 36
-        versionCode = 42
-        versionName = "0.3.35"
+        versionCode = 43
+        versionName = "0.4.0"
         buildConfigField("String", "GITHUB_REPOSITORY", "\"${githubRepository.get()}\"")
     }
 
@@ -41,6 +42,12 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (project.hasProperty("localApk")) isDebuggable = false
+            applicationIdSuffix = ".lab"
+            versionNameSuffix = "-local"
+            manifestPlaceholders["appLabel"] = "Claude Link Lab"
+        }
         release {
             isMinifyEnabled = false
             signingConfig = releaseSigning
@@ -82,8 +89,6 @@ dependencies {
     implementation("androidx.compose.material:material-icons-core")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("com.github.mwiede:jsch:2.28.0")
-    implementation("com.google.mlkit:text-recognition:16.0.1")
-    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     val media3Version = "1.10.1"
     implementation("androidx.media3:media3-exoplayer:$media3Version")

@@ -14,6 +14,7 @@ import datetime as dt
 import hashlib
 import io
 import json
+import math
 import mimetypes
 import os
 import re
@@ -37,7 +38,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 
-APP_VERSION = "0.3.35"
+APP_VERSION = "0.4.0"
 DEFAULT_PORT = 18765
 RETENTION_DAYS = 7
 MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -1377,10 +1378,7 @@ class Store:
                 codex_rows = conn.execute(
                     "SELECT title FROM chats WHERE mode=? ORDER BY created_at", (mode,)
                 ).fetchall()
-                count = conn.execute(
-                    "SELECT COUNT(*) FROM chats WHERE mode IN ('codex','qodercn')"
-                ).fetchone()[0]
-                if count >= MAX_CODEX_WINDOWS:
+                if len(codex_rows) >= MAX_CODEX_WINDOWS:
                     raise ValueError(f"命令行窗口最多只能创建 {MAX_CODEX_WINDOWS} 个")
                 label = "Qoder CN" if mode == "qodercn" else "Codex"
                 used_numbers = {
@@ -3090,6 +3088,152 @@ class ServiceState:
                 candidate.unlink()
 
 
+# Keep previews bounded even when the training log is still being appended.
+CURVE_BYTES = 8 * 1024 * 1024
+CURVE_POINTS = 720
+CURVE_METRICS = 48
+CURVE_AXES = ("global_step", "step", "_step", "timesteps_total", "total_timesteps",
+              "time/total_timesteps", "timesteps", "iteration", "iter", "epoch", "episode", "wall_time")
+
+
+def _numeric_fields(row, prefix="", depth=0):
+    if depth > 4 or not isinstance(row, dict):
+        return
+    for key, value in row.items():
+        if not isinstance(key, str) or not key.strip() or isinstance(value, bool):
+            continue
+        name = prefix + key.strip()
+        if len(name) > 180:
+            continue
+        if isinstance(value, dict):
+            yield from _numeric_fields(value, name + "/", depth + 1)
+        else:
+            try:
+                number = float(value)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if math.isfinite(number):
+                yield name, number
+
+
+def _curve_rows(path, notes):
+    ext = path.suffix.lower()
+    if "tfevents" in path.name:
+        try:
+            from tensorboard.backend.event_processing.event_file_loader import EventFileLoader
+            from tensorboard.util.tensor_util import make_ndarray
+        except ImportError as exc:
+            raise ValueError("服务器的 python3 未安装 tensorboard，可改用导出的 CSV 文件") from exc
+        if path.stat().st_size > 64 * 1024 * 1024:
+            raise ValueError("事件文件超过 64 MB，请导出标量 CSV 再查看")
+        for event in EventFileLoader(str(path)).Load():
+            row = {"step": event.step}
+            for item in event.summary.value:
+                if item.HasField("simple_value"):
+                    row[item.tag] = item.simple_value
+                elif (item.HasField("tensor") and not item.tensor.tensor_shape.dim
+                      and not item.tensor.tensor_shape.unknown_rank and item.tensor.ByteSize() < 1024):
+                    with contextlib.suppress(ValueError, TypeError, IndexError):
+                        value = make_ndarray(item.tensor)
+                        if value.size == 1 and value.dtype.kind in "iuf":
+                            row[item.tag] = value.item()
+            if len(row) > 1:
+                yield row
+        return
+    if ext not in {".csv", ".tsv", ".json", ".jsonl", ".ndjson", ".log"}:
+        raise ValueError("请选择指标日志")
+    with path.open("rb") as source:
+        size = os.fstat(source.fileno()).st_size
+        header = b""
+        if size > CURVE_BYTES:
+            if ext == ".json":
+                raise ValueError("JSON 超过 8 MB，请转换为 JSONL 或 CSV")
+            if ext in {".csv", ".tsv"}:
+                header = source.readline(65536)
+            source.seek(size - CURVE_BYTES)
+            source.readline(CURVE_BYTES)
+            notes.append("仅读取末尾 8 MB")
+        text = (header + source.read(CURVE_BYTES)).decode("utf-8-sig", errors="replace")
+    if ext in {".csv", ".tsv"}:
+        reader = csv.DictReader(io.StringIO(text), delimiter="\t" if ext == ".tsv" else ",")
+        try:
+            yield from reader
+        except csv.Error as exc:
+            raise ValueError("表格格式异常或单个字段过长") from exc
+    elif ext == ".json":
+        obj = json.loads(text)
+        if isinstance(obj, dict):
+            for key in ("log_history", "history", "metrics", "data", "records"):
+                if isinstance(obj.get(key), list) and obj[key] and isinstance(obj[key][0], dict):
+                    obj = obj[key]
+                    break
+        if isinstance(obj, list):
+            for row in obj:
+                if isinstance(row, list) and len(row) == 3:
+                    yield {"step": row[1], "value": row[2]}
+                elif isinstance(row, dict):
+                    yield row
+        elif isinstance(obj, dict):
+            columns = {k: v for k, v in obj.items() if isinstance(v, list)}
+            if columns and len(columns) <= 128:
+                for i in range(max(map(len, columns.values()))):
+                    yield {k: v[i] for k, v in columns.items() if i < len(v)}
+            else:
+                yield obj
+    else:
+        for line in io.StringIO(text):
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError):
+                if ext != ".log":
+                    continue
+                row = dict(re.findall(r"([\w./-]+)\s*[:=]\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?)", line))
+            if isinstance(row, dict) and row:
+                yield row
+
+
+def _sample_curve(points):
+    if len(points) <= CURVE_POINTS:
+        return points
+    # A min/max pair per bucket preserves spikes as well as both endpoints.
+    result = [points[0]]
+    buckets = (CURVE_POINTS - 2) // 2
+    for i in range(buckets):
+        a = 1 + (len(points) - 2) * i // buckets
+        b = 1 + (len(points) - 2) * (i + 1) // buckets
+        indices = range(a, b)
+        get_y = lambda j: points[j][1]
+        result.extend(points[j] for j in sorted({min(indices, key=get_y), max(indices, key=get_y)}))
+    return result + [points[-1]]
+
+
+def experiment_curves(path):
+    notes, columns = [], {}
+    cells = 0
+    for index, row in enumerate(_curve_rows(path, notes), 1):
+        for name, value in _numeric_fields(row):
+            if name not in columns and len(columns) >= CURVE_METRICS:
+                if "最多 48 列" not in notes:
+                    notes.append("最多 48 列")
+                continue
+            columns.setdefault(name, {})[index] = value
+            cells += 1
+        if cells > 600000:
+            raise ValueError("数据过多，请先导出需要的指标或缩小日志范围")
+    axes = {key.lower().replace(" ", "_"): key for key in columns}
+    # A logged step column may be the only numeric series in a status file.
+    axis = next((axes[key] for key in CURVE_AXES if key in axes and len(columns) > 1), None)
+    series = []
+    for name, values in columns.items():
+        if name == axis or not values:
+            continue
+        use_axis = axis and values.keys() <= columns[axis].keys()
+        points = [[columns[axis][i] if use_axis else i, value] for i, value in values.items()]
+        series.append({"name": name, "axis": axis if use_axis else "记录序号",
+                       "count": len(points), "points": _sample_curve(points)})
+    return {"series": series, "note": " · ".join(notes)}
+
+
 class BridgeHandler(BaseHTTPRequestHandler):
     server_version = "MobileClaudeBridge/0.1"
 
@@ -3173,6 +3317,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
                     HTTPStatus.OK,
                     self.state.list_files(query.get("path", [None])[0]),
                 )
+                return
+            if parts == ["v1", "files", "curves"]:
+                path = self.state.resolve_file_content(query.get("path", [None])[0])
+                self._send_json(HTTPStatus.OK, experiment_curves(path))
                 return
             if parts == ["v1", "files", "content"]:
                 path = self.state.resolve_file_content(query.get("path", [None])[0])
