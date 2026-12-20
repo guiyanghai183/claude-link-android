@@ -131,7 +131,8 @@ class CliSessionTests(unittest.TestCase):
         self.assertEqual(sessions[0]["title"], "用户指定标题")
         self.assertEqual(sessions[0]["projectPath"], str(self.project))
 
-    def test_codex_metadata_skips_automated_jobs_and_reads_saved_title(self):
+    @patch("mobile_claude_server.live_cli_terminals", return_value={})
+    def test_codex_metadata_skips_automated_jobs_and_reads_saved_title(self, _terminals):
         session_id = str(uuid.uuid4())
         write_session(self.home, "codex", session_id, self.project, title="真正的问题")
         write_session(self.home, "codex", str(uuid.uuid4()), self.project, source="exec")
@@ -265,7 +266,8 @@ class CliSessionHttpTests(unittest.TestCase):
         finally:
             connection.close()
 
-    def test_both_providers_restore_context_and_repeated_restore_reuses_window(self):
+    @patch("mobile_claude_server.live_cli_terminals", return_value={})
+    def test_both_providers_restore_context_and_repeated_restore_reuses_window(self, _terminals):
         for mode in ["codex", "qodercn"]:
             session_id = str(uuid.uuid4())
             write_session(self.home, mode, session_id, self.project)

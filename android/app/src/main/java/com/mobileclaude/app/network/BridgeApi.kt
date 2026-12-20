@@ -196,11 +196,12 @@ class BridgeApi(private val localPort: Int) {
         }.orEmpty()
     }
 
-    fun experiments(root: String?) = com.mobileclaude.app.data.parseLabIndex(
-        request("GET", "/v1/experiments" + (root?.let { "?path=" + encodeQueryParameter(it) } ?: "")))
+    fun experiments(root: String?, refresh: Boolean) = com.mobileclaude.app.data.parseLabIndex(
+        request("GET", "/v1/experiments?progressive=1" + (if (refresh) "&refresh=1" else "") +
+            (root?.let { "&path=" + encodeQueryParameter(it) } ?: "")))
 
-    fun experiment(path: String) = com.mobileclaude.app.data.parseLabDetail(
-        request("GET", "/v1/experiments/run?path=" + encodeQueryParameter(path)))
+    fun experiment(path: String, view: String) = com.mobileclaude.app.data.parseLabDetail(
+        request("GET", "/v1/experiments/run?view=$view&path=" + encodeQueryParameter(path)))
 
     fun curves(path: String) = com.mobileclaude.app.data.parseCurves(
         request("GET", "/v1/files/curves?path=" + encodeQueryParameter(path))

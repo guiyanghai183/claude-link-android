@@ -25,6 +25,7 @@ import com.mobileclaude.app.AppViewModel
 import com.mobileclaude.app.data.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun RemoteFilesScreen(vm: AppViewModel, charts: Boolean) {
@@ -35,11 +36,18 @@ internal fun RemoteFilesScreen(vm: AppViewModel, charts: Boolean) {
     val profile = vm.activeProfile?.id
     val run = vm.labRun
     val root = vm.labRoot
-    var refresh by remember { mutableIntStateOf(0) }
-    var index by remember(profile,root) { mutableStateOf<LabIndex?>(null) }
-    var detail by remember(profile,run) { mutableStateOf<LabDetail?>(null) }
-    var busy by remember(profile,run,root) { mutableStateOf(true) }
-    var error by remember(profile,run,root) { mutableStateOf<String?>(null) }
+    val view = when {
+        run?.planned == true -> "report"
+        charts -> "curves"
+        else -> "results"
+    }
+    val indexKey = "$profile\u0000${root.orEmpty()}"
+    val detailKey = "$profile\u0000${run?.path}\u0000$view"
+    var refresh by remember(indexKey, detailKey) { mutableIntStateOf(0) }
+    var index by remember(indexKey) { mutableStateOf(vm.labIndices.peek(indexKey)) }
+    var detail by remember(detailKey) { mutableStateOf(vm.labDetails.peek(detailKey)) }
+    var busy by remember(indexKey,detailKey) { mutableStateOf(false) }
+    var error by remember(indexKey,detailKey) { mutableStateOf<String?>(null) }
     val online = vm.connectionStatus is ConnectionStatus.Connected
     val c = MaterialTheme.colorScheme
     fun back() {
@@ -47,13 +55,29 @@ internal fun RemoteFilesScreen(vm: AppViewModel, charts: Boolean) {
         else { vm.labRoot = null; vm.labProject = "" }
     }
     BackHandler(run != null || root != null) { back() }
-    LaunchedEffect(profile,run,root,refresh,online) {
+    LaunchedEffect(indexKey,detailKey,refresh,online) {
         if (!online) return@LaunchedEffect
+        val fresh = if (run == null) vm.labIndices.fresh(indexKey) && index?.pending == false
+                    else vm.labDetails.fresh(detailKey)
+        if (refresh == 0 && fresh) return@LaunchedEffect
         busy = true
         error = null
         try {
-            if (run == null) index = vm.experiments(root)
-            else detail = vm.experiment(run.path)
+            if (run == null) {
+                var attempt = 0
+                do {
+                    if (attempt > 0) delay((400L * attempt).coerceAtMost(2000L))
+                    val snapshot = vm.experiments(root, refresh > 0 && attempt == 0)
+                    vm.labIndices.put(indexKey, snapshot)
+                    index = snapshot
+                    attempt++
+                } while (snapshot.pending && attempt < 25)
+                if (index?.pending == true) error = "部分目录响应较慢，稍后可刷新。"
+            } else {
+                val updated = vm.experiment(run.path, view)
+                vm.labDetails.put(detailKey, updated)
+                detail = updated
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -131,7 +155,7 @@ private fun RunList(vm: AppViewModel, index: LabIndex, charts: Boolean) {
         if (projects.isNotEmpty()) item { Choices(listOf("全部")+projects,selected) { vm.labProject = if (it=="全部") "" else it } }
         if (vm.labRoot != null) item { Caption(vm.labRoot.orEmpty()) }
         if (index.note.isNotBlank()) item { Caption(index.note) }
-        if (visible.isEmpty()) item {
+        if (visible.isEmpty() && !index.pending) item {
             Panel {
                 Text(if (query.isNotBlank()) "没有匹配的实验" else "选择实验目录",fontWeight = FontWeight.SemiBold)
                 Caption("在“文件”中打开运行目录或它的上级目录，点“识别当前目录中的实验”。也可以直接浏览日志与视频。")
@@ -155,7 +179,8 @@ private fun RunList(vm: AppViewModel, index: LabIndex, charts: Boolean) {
                                 fontWeight = FontWeight.SemiBold,maxLines = 2,overflow = TextOverflow.Ellipsis)
                             if (run.title != run.name) Caption(run.name)
                             Caption(listOfNotNull(run.source.ifBlank { null }, if (run.video) "策略视频" else null,
-                                if (run.text) "文本样本" else null,formatCliSessionTime(run.modifiedAt)).joinToString(" · "))
+                                if (run.text) "文本样本" else null, if (run.report && !run.planned) "实验前报告" else null,
+                                formatCliSessionTime(run.modifiedAt)).joinToString(" · "))
                         }
                         Text("›",fontSize = 24.sp,color = c.onSurfaceVariant)
                     }
@@ -173,6 +198,7 @@ private fun RunDetail(vm: AppViewModel, run: LabRun, data: LabDetail, charts: Bo
     var video by remember(run) { mutableStateOf(clips.isNotEmpty()) }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    var expanded by rememberSaveable(run.path) { mutableStateOf(run.planned) }
     LazyColumn(state = list, contentPadding = PaddingValues(start = 16.dp,end = 16.dp,bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
@@ -185,6 +211,20 @@ private fun RunDetail(vm: AppViewModel, run: LabRun, data: LabDetail, charts: Bo
                     runCatching { uri.openUri(data.wandb) }.onFailure { vm.showError("无法打开 W&B 链接") }
                 }) { Text("W&B ↗") }
             }
+        }
+        val report = data.report
+        if (report != null) item {
+            PlanCard(report, expanded, run.planned, data.curves.metrics,
+                toggle = { expanded = !expanded },
+                select = { name ->
+                    expanded = false
+                    vm.labMetric = name
+                    scope.launch { list.scrollToItem(0) }
+                })
+        } else item { Caption("本次运行未记录实验前报告") }
+        if (run.planned) {
+            item { Caption("此处仅展示实验计划。运行开始后，返回列表刷新即可查看已记录的曲线和结果。") }
+            return@LazyColumn
         }
         item {
             Caption(when (data.source) {
@@ -205,11 +245,57 @@ private fun RunDetail(vm: AppViewModel, run: LabRun, data: LabDetail, charts: Bo
                 samples.isNotEmpty() -> item { TextResults(vm,samples) }
                 else -> item { Panel { Caption("本次运行还没有可展示的视频或文本样本。") } }
             }
-            if (data.curves.metrics.isNotEmpty()) item {
+            if (data.hasCurves) item {
                 TextButton({ vm.selectTab(MainTab.CURVES) }) { Text("查看本次训练曲线 →") }
             }
         }
     }
+}
+
+@Composable
+private fun PlanCard(plan: Preflight, expanded: Boolean, planned: Boolean, metrics: List<Metric>,
+                     toggle: () -> Unit, select: (String) -> Unit) {
+    val c = MaterialTheme.colorScheme
+    Panel {
+        Row(Modifier.fillMaxWidth().clickable(onClickLabel = "切换报告详情", onClick = toggle)
+            .heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("实验前报告", Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text(if (expanded) "收起  ⌃" else "展开  ⌄", color = c.primary, fontSize = 14.sp)
+        }
+        if (expanded) Caption("实验目标")
+        Text(plan.objective, lineHeight = 22.sp, fontSize = 15.sp,
+            maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
+        Text("预计耗时  ·  " + plan.duration.ifBlank { "未提供" }, color = c.primary, fontSize = 14.sp,
+            maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
+        if (expanded) {
+            for ((label, value) in listOf("实验方案" to plan.method, "数据集" to plan.dataset,
+                    "实验环境" to plan.environment, "计算资源" to plan.resources)) {
+                if (value.isNotBlank()) PlanField(label, value)
+            }
+            if (plan.metrics.isNotEmpty()) {
+                HorizontalDivider(color = c.outline.copy(alpha = .25f))
+                Caption("实验指标")
+                for ((name, description) in plan.metrics) {
+                    val metric = metrics.find { it.name == name }
+                    if (!planned && metric != null) {
+                        TextButton(onClick = { select(name) }, contentPadding = PaddingValues(0.dp)) {
+                            Text("$name  ·  查看曲线 →")
+                        }
+                    } else Text(name, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                    Text(description, fontSize = 14.sp, lineHeight = 21.sp)
+                }
+            }
+            if (plan.evaluation.isNotBlank()) PlanField("评估与成功标准", plan.evaluation)
+            if (plan.notes.isNotBlank()) PlanField("补充说明", plan.notes)
+        }
+    }
+}
+
+@Composable
+private fun PlanField(label: String, value: String) {
+    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = .25f))
+    Caption(label)
+    Text(value, fontSize = 15.sp, lineHeight = 22.sp)
 }
 
 private fun LazyListScope.chartItems(vm: AppViewModel, data: LabDetail, scrollUp: () -> Unit) {
@@ -224,11 +310,12 @@ private fun LazyListScope.chartItems(vm: AppViewModel, data: LabDetail, scrollUp
             Text(metric.name, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
             key(metric.name) { MetricChart(metric,vm.labStep) { vm.labStep = it } }
             val steps = data.clips.map { it.step } + data.samples.map { it.step }
-            val nearest = nearestStep(steps,vm.labStep ?: metric.points.last().x.toLong())
-            if (nearest != null) TextButton({
-                vm.labStep = nearest
+            val target = vm.labStep ?: metric.points.last().x.toLong()
+            val nearest = nearestStep(steps, target)
+            if (nearest != null || data.hasText) TextButton({
+                vm.labStep = target
                 vm.selectTab(MainTab.FILES)
-            }) { Text("查看最近的评估结果 · Step $nearest →") }
+            }) { Text(if (data.hasText) "查看最近的评估结果 →" else "查看最近的评估结果 · Step $nearest →") }
         }
     }
     item { MetricGrid(vm, all, metric, scrollUp) }

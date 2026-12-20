@@ -153,3 +153,79 @@ class ExperimentTests(unittest.TestCase):
             self.assertEqual(fallback["metricSource"],"local")
             self.assertEqual(fallback["series"][0]["points"],[[99,2]])
             self.assertTrue(fallback["note"])
+
+    def test_plan_before_submission_and_automatic_binding(self):
+        from claude_link_run import RunRecorder, register_plan
+        import time
+        home = self.root.parent
+        config = home / ".config/claude-link/experiments.json"
+        config.parent.mkdir(parents=True)
+        runs = home / "runs"
+        config.write_text(json.dumps({"roots": [{"path":str(runs),"layout":"projects"}]}))
+        plan = {"objective":"test", "metrics":{"eval/acc":"higher is better"},
+                "duration":"15 min", "dataset":"evaluation split"}
+        args = dict(project="demo", run_id="test", task="eval", seed=0, preflight=plan)
+        def snapshot():
+            index = catalog.read(refresh=True)
+            for _ in range(200):
+                if not index["pending"]:
+                    return index["runs"]
+                time.sleep(.01)
+                index = catalog.read()
+            self.fail("catalog still scanning")
+        with patch.object(bridge.Path, "home", return_value=home):
+            catalog = bridge.ExperimentCatalog()
+            path = register_plan(**args)
+            self.assertFalse(runs.exists())
+            with self.assertRaises(FileExistsError):
+                register_plan(**args)
+            [pending] = snapshot()
+            self.assertTrue(pending["planned"])
+            self.assertEqual(bridge.experiment_run(path.parent, "report")["preflight"], plan)
+            root = runs / "demo" / "test"
+            writer = RunRecorder(root, project="demo", task="eval", seed=0)
+            self.assertEqual(writer.meta["preflight"], plan)
+            [actual] = snapshot()
+            self.assertTrue(actual["report"])
+            self.assertFalse(actual["planned"])
+            self.assertEqual(actual["path"], str(root.resolve()))
+            with patch.object(bridge, "experiment_index", side_effect=AssertionError):
+                self.assertEqual(catalog.read()["runs"], [actual])
+            legacy = dict(writer.meta)
+            legacy.pop("preflight")
+            self.assertEqual(bridge._preflight(legacy), plan)
+            self.assertIsNone(bridge._preflight(dict(legacy, seed=42)))
+            self.assertIsNone(bridge._preflight(dict(legacy, project="..")))
+            other = RunRecorder(runs / "other" / "test", project="other", task="eval", seed=0)
+            self.assertNotIn("preflight", other.meta)
+
+    def test_split_payloads_match_full_and_skip_unneeded_logs(self):
+        from claude_link_run import RunRecorder
+        plan = {"objective":"generalization", "duration":"TBD", "environment":"board",
+                "metrics":{"eval/acc":"accuracy"}}
+        writer = RunRecorder(self.root, project="demo", task="test", seed=1, preflight=plan)
+        writer.metrics(12, {"eval/acc":0.75})
+        writer.rollout(12, sample_id="one", prompt="Q", response="A")
+        full = bridge.experiment_run(self.root)
+        with patch.object(bridge, "_run_samples", side_effect=AssertionError):
+            chart = bridge.experiment_run(self.root, "curves")
+        with patch.object(bridge, "_run_rows", side_effect=AssertionError):
+            results = bridge.experiment_run(self.root, "results")
+        self.assertEqual(chart["series"], full["series"])
+        self.assertEqual(results["samples"], full["samples"])
+        self.assertTrue(chart["hasText"] and results["hasCurves"])
+        self.assertFalse(chart["samples"] or results["series"])
+        self.assertEqual(chart["preflight"], plan)
+        self.assertEqual(results["preflight"], plan)
+
+    def test_private_fields_and_invalid_plans(self):
+        from claude_link_run import validate_preflight, register_plan
+        report = {"objective":"demo", "secret":"redacted", "metrics":{"x":{}}}
+        with self.assertRaises(ValueError):
+            validate_preflight(report)
+        with self.assertRaises(ValueError):
+            register_plan(project="..",run_id="test",task="x",seed=0,preflight=report)
+        self.write("run.json", {"schema":"claude-link/v1", "preflight":report})
+        safe = bridge.experiment_run(self.root, "report")
+        self.assertNotIn("redacted", json.dumps(safe))
+        self.assertEqual(safe["preflight"]["metrics"], {})

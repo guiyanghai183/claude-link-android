@@ -20,6 +20,9 @@ import com.mobileclaude.app.data.CliSession
 import com.mobileclaude.app.data.ConnectionStatus
 import com.mobileclaude.app.data.DirectoryListing
 import com.mobileclaude.app.data.GpuSnapshot
+import com.mobileclaude.app.data.LabCache
+import com.mobileclaude.app.data.LabIndex
+import com.mobileclaude.app.data.LabDetail
 import com.mobileclaude.app.data.MainTab
 import com.mobileclaude.app.data.ProfileRepository
 import com.mobileclaude.app.data.RemoteDirectory
@@ -1433,8 +1436,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         labMetric = ""
     }
 
-    suspend fun experiments(root: String?) = callBridge { it.experiments(root) }
-    suspend fun experiment(path: String) = callBridge { it.experiment(path) }
+    internal val labIndices = LabCache<LabIndex>(3, SystemClock::elapsedRealtime)
+    internal val labDetails = LabCache<LabDetail>(4, SystemClock::elapsedRealtime)
+    suspend fun experiments(root: String?, refresh: Boolean) = callBridge { it.experiments(root, refresh) }
+    suspend fun experiment(path: String, view: String) = callBridge { it.experiment(path, view) }
 
     fun loadResultDirectory() {
         if (remoteFileListing != null || remoteFilesBusy) return
@@ -1643,6 +1648,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         remoteSuggestionJob?.cancel()
         remoteSuggestionJob = null
         remotePathSuggestions = emptyList()
+        labIndices.clear()
+        labDetails.clear()
         openLab(null)
         labFiles = false
         labRoot = null

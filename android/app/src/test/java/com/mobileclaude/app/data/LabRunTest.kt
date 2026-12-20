@@ -37,4 +37,33 @@ class LabRunTest {
         assertTrue(list.runs.single().title.contains("Seed 0"))
         assertTrue(parseLabDetail(JSONObject("""{"series":[],"wandb":"https://wandb.ai.fake/a/b/runs/1"}""")).wandb.isEmpty())
     }
+
+    @Test fun reportsAndPartialViews() {
+        val index = parseLabIndex(JSONObject("""{"pending":true,"runs":[
+            {"project":"lab","name":"demo","path":"/plans/lab/demo","planned":true,"report":true}]}"""))
+        assertTrue(index.pending && index.runs.single().planned && index.runs.single().report)
+        val run = parseLabDetail(JSONObject("""{"series":[],"hasText":true,"preflight":{
+            "objective":"Improve recall","duration":"1 h","dataset":"validation","metrics":{"eval/recall":"higher"}}}"""))
+        assertTrue(run.hasText)
+        assertEquals("1 h", run.report?.duration)
+        assertEquals("higher", run.report?.metrics?.get("eval/recall"))
+        val old = parseLabDetail(JSONObject("""{"series":[]}"""))
+        assertNull(old.report)
+        assertFalse(old.hasText)
+    }
+
+    @Test fun cacheExpiresAndEvictsLeastRecentlyUsed() {
+        var time = 0L
+        val cache = LabCache<String>(2) { time }
+        cache.put("A", "one")
+        cache.put("B", "two")
+        assertTrue(cache.fresh("A"))
+        cache.put("C", "three")
+        assertNull(cache.peek("B"))
+        time = 10_000L
+        assertFalse(cache.fresh("A"))
+        assertEquals("one", cache.peek("A"))
+        cache.clear()
+        assertNull(cache.peek("A"))
+    }
 }

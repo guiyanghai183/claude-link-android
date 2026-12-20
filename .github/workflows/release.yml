@@ -105,7 +105,7 @@ jobs:
             --arg versionName "$VERSION_NAME" \
             --arg apkUrl "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG_NAME/$APK_NAME" \
             --arg sha256 "$SHA256" \
-            --arg releaseNotes "Codex 新增当前窗口的对话记录和提问目录，支持加载更早消息、跳到最新回复。优化长文排版，修复桌面续聊后历史消失。更新后请重新连接 SSH，同步服务器端程序。" \
+            --arg releaseNotes "实验列表分批加载，曲线和结果按需获取。新增实验前报告，查看目标、预计耗时、指标、数据集和环境。更新后请重新连接 SSH。" \
             '{versionCode:$versionCode,versionName:$versionName,apkUrl:$apkUrl,sha256:$sha256,releaseNotes:$releaseNotes}' \
             > latest.json
           echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"

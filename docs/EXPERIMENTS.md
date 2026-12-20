@@ -4,6 +4,41 @@
 
 结果页可以切换视频、选择评估步、按题目搜索和对照同题早期回答。只有样本 ID 与题目都相同时才对照。点击 W&B 链接会打开该运行的页面，可能需要登录。右上角“文件”保留原先的文件浏览、图片和日志预览。
 
+## 实验前报告
+
+在「曲线」或「结果」中按项目选择运行，点击「实验前报告」展开。曲线页中已记录的指标可直接跳到对应图表。没有实测数据时只显示计划。未登记计划的旧运行仍可查看原有产物。
+
+先登记计划，再由实际运行的记录器保存报告。下面的数据、时间和指标只演示格式。
+
+```python
+from claude_link_run import register_plan, RunRecorder
+
+report = {
+    "objective": "检验数据增强能否提高验证集准确率，与不增强的基线比较。",
+    "duration": "约 25–35 分钟，按短测吞吐外推，含验证，不含排队。",
+    "dataset": "示例数据 v1，训练集 1 万张，验证集 2 千张，按样本 ID 划分。",
+    "environment": "固定验证集和预处理，两个配置使用相同种子。",
+    "method": "保持优化器与训练步数一致，只调整数据增强。",
+    "resources": "单卡，最多 1000 步",
+    "metrics": {"eval/acc": "验证集 Top-1 准确率，0–1，越高越好。",
+                "train/loss": "训练集交叉熵，按批次取均值，越低越好。"},
+    "evaluation": "每 100 步验证，比较最终准确率。",
+}
+# 仅在提交前执行一次
+register_plan(project="demo", run_id="aug-s7", task="分类", seed=7, preflight=report)
+
+# 实际作业启动后使用队列分配的 root，目录名为 aug-s7
+recorder = RunRecorder(root, project="demo", task="分类", seed=7, run=run)
+```
+
+计划存放在 SSH 用户的 `~/.config/claude-link/plans/<project>/<run_id>/run.json`，不会占用训练目录。启动后记录器将报告复制到该次运行的 `run.json`，也可显式传入 `preflight=report`。旧记录器若未内嵌，服务器按 project、run_id、task、seed 匹配。运行出现后，同一计划在列表中自动合并。RAM 与归档的两份实际运行仍分别显示。计划条目不代表作业已提交。
+
+报告只包含可展示的字段。objective、duration、metrics 和 dataset 或 environment 必填。可另填 method、resources、evaluation、notes。文本最长 2000 字，指标 1–32 项，总大小不超过 32 KiB。指标键与 W&B 和本地标量一致。仅在已获授权时将同一份报告写入 W&B config。离线查看无需连接 W&B。
+
+## 加载与刷新
+
+配置的存储目录分批返回，归档未读完时可先进入已出现的运行。列表在服务器缓存 20 秒，手机按连接和路径在内存短暂复用最近的页面，10 秒后重开会刷新。点击刷新可主动更新。曲线页省去文本样本，标准结果页跳过曲线解析，较大的响应协商使用 gzip。点「查看最近的评估结果」后，视频与文本分别按所选训练步匹配最近的真实记录。
+
 ## 手机曲线
 
 - 点击指标卡片切换大图。单指横向滑动读取实际步数和值，纵向滑动滚动页面。

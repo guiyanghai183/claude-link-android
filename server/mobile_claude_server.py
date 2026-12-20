@@ -11,6 +11,7 @@ import argparse
 import csv
 import contextlib
 import datetime as dt
+import gzip
 import hashlib
 import io
 import json
@@ -31,6 +32,7 @@ import time
 import traceback
 import urllib.parse
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -38,7 +40,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 
-APP_VERSION = "0.4.8"
+APP_VERSION = "0.4.9"
 DEFAULT_PORT = 18765
 RETENTION_DAYS = 7
 MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -3366,10 +3368,41 @@ def _run_meta(root):
     return None
 
 
-def _experiment_roots():
+def _preflight(meta):
+    raw = meta.get("preflight")
+    if meta.get("schema") != EXPERIMENT_SCHEMA:
+        return None
+    if raw is None:
+        # Older project-local recorders don't copy plans into the manifest.
+        project, run_id = meta.get("project"), meta.get("run_id")
+        if not all(isinstance(v, str) and v and Path(v).name == v and not v.startswith((".", "_"))
+                   for v in (project, run_id)):
+            return None
+        home = Path.home().resolve()
+        plan = _read_object(home, f".config/claude-link/plans/{project}/{run_id}/run.json")
+        if not all(k in plan and k in meta and plan[k] == meta[k] for k in ("project", "run_id", "task", "seed")):
+            return None
+        raw = plan.get("preflight")
+    if not isinstance(raw, dict):
+        return None
+    report = {}
+    for key in ("objective", "duration", "dataset", "environment", "method", "resources", "evaluation", "notes"):
+        text = raw.get(key)
+        if isinstance(text, str) and text.strip():
+            report[key] = text.strip()[:2000]
+    metrics = raw.get("metrics")
+    if isinstance(metrics, dict):
+        report["metrics"] = {key: value.strip()[:2000] for key, value in list(metrics.items())[:32]
+                             if 0 < len(key) <= 128 and key.strip() and isinstance(value, str) and value.strip()}
+    if report.get("objective") and len(json_dumps(report).encode()) <= 32768:
+        return report
+    return None
+
+
+def _experiment_roots(entries=None):
     home = Path.home()
-    config = _read_object(home.resolve(), ".config/claude-link/experiments.json")
-    entries = config.get("roots")
+    if entries is None:
+        entries = _read_object(home.resolve(), ".config/claude-link/experiments.json").get("roots")
     if isinstance(entries, list):
         for item in entries[:64]:
             if not isinstance(item, dict) or not isinstance(item.get("path"), str):
@@ -3401,8 +3434,43 @@ def _experiment_roots():
                     yield child / "results", child.name, ""
 
 
-def experiment_index(directory=None):
-    roots = [(directory, "", "")] if directory else _experiment_roots()
+def _index_entry(root, project, source, planned):
+    try:
+        # A single listing avoids repeated negative lookups over network mounts.
+        with os.scandir(root) as entries:
+            files = {entry.name: entry for entry in entries if entry.name in EXPERIMENT_FILES
+                     or entry.name in ("wandb", "clips")}
+        if not files:
+            return None
+        meta = _run_meta(root)
+        if meta is None:
+            return None
+        report = _preflight(meta)
+        if planned and not report:
+            return None
+        modified = max([root.stat().st_mtime] + [
+            entry.stat(follow_symlinks=False).st_mtime for name, entry in files.items()
+            if name in EXPERIMENT_FILES])
+        folder = root.parent
+        fallback = folder.parent.name if folder.name in ("results", "run_tmp") else folder.name
+        return {
+            "project": str(meta.get("project") or project or fallback)[:128],
+            "name": str(meta.get("run_id") or root.name)[:180],
+            "check": bool(meta.get("check") or "-check-" in root.name),
+            "task": str(meta.get("task") or "")[:96], "seed": str(meta.get("seed", ""))[:40],
+            "path": str(root), "source": source[:60], "modifiedAt": utc_iso(modified),
+            "planned": planned, "report": bool(report),
+            "text": bool("rollouts.jsonl" in files or "examples.jsonl" in files),
+            "video": bool(meta.get("videos") or "policy.mp4" in files or
+                          "wandb-run.json" in files and "clips" in files)
+        }
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def experiment_index(directory=None, *, roots=None, planned=False, pool=None):
+    if roots is None:
+        roots = [(directory, "", "")] if directory else _experiment_roots()
     runs, seen, notes = [], set(), set()
     for parent, project, source in roots:
         try:
@@ -3422,32 +3490,81 @@ def experiment_index(directory=None):
                             break
         except (OSError, RuntimeError):
             continue
-        for root in children:
-            if root in seen:
-                continue
-            try:
-                meta = _run_meta(root)
-                if meta is None:
-                    continue
-                modified = max([root.stat().st_mtime] + [
-                    f.stat().st_mtime for name in EXPERIMENT_FILES if (f := _member(root, name))])
-                folder = root.parent
-                fallback = folder.parent.name if folder.name in ("results", "run_tmp") else folder.name
-                runs.append({"project": str(meta.get("project") or project or fallback)[:128],
-                             "name": str(meta.get("run_id") or root.name)[:180],
-                             "check": bool(meta.get("check") or "-check-" in root.name),
-                             "task": str(meta.get("task") or "")[:96], "seed": str(meta.get("seed", ""))[:40],
-                             "path": str(root), "source": source[:60], "modifiedAt": utc_iso(modified),
-                             "text": bool(_member(root, "rollouts.jsonl") or _member(root, "examples.jsonl")),
-                             "video": bool(meta.get("videos") or _member(root, "policy.mp4") or
-                                           _member(root, "wandb-run.json") and (root / "clips").is_dir())})
-                seen.add(root)
-            except (OSError, RuntimeError, ValueError):
-                continue
+        fresh = [root for root in children if root not in seen]
+        seen.update(fresh)
+        def inspect(root):
+            return _index_entry(root, project, source, planned)
+        if pool and len(fresh) > 1:
+            runs.extend(filter(None, pool.map(inspect, fresh)))
+        else:
+            runs.extend(filter(None, map(inspect, fresh)))
     runs.sort(key=lambda item: item["modifiedAt"], reverse=True)
     if len(runs) > 256:
         notes.add("仅列出最近 256 次运行")
     return {"runs": runs[:256], "note": " · ".join(sorted(notes))}
+
+
+class ExperimentCatalog:
+    """Share a bounded snapshot across requests. Never wait for a slow volume."""
+    def __init__(self):
+        self.lock = threading.Condition()
+        self.snapshots = {}
+        self.pending = set()
+        self.finished = None
+        self.config = None
+
+    def _scan(self, key, entries):
+        try:
+            planned = key == -1
+            with ThreadPoolExecutor(max_workers=4, thread_name_prefix="lab-index") as pool:
+                result = experiment_index(roots=_experiment_roots(entries), planned=planned, pool=pool)
+        except Exception:
+            result = {"runs": [], "note": "部分实验目录暂时无法读取"}
+        with self.lock:
+            self.snapshots[key] = result
+            self.pending.discard(key)
+            if not self.pending:
+                self.finished = time.monotonic()
+            self.lock.notify_all()
+
+    def read(self, refresh=False):
+        home = Path.home().resolve()
+        config = _read_object(home, ".config/claude-link/experiments.json").get("roots")
+        with self.lock:
+            if not self.pending and (refresh or self.finished is None or config != self.config
+                                     or time.monotonic() - self.finished >= 20):
+                if config != self.config:
+                    self.snapshots.clear()
+                    self.config = config
+                groups = {0: None}
+                if isinstance(config, list):
+                    # Limit simultaneous filesystem walkers even for large custom configs.
+                    groups = {i: config[i:64:4] for i in range(min(4, len(config)))}
+                groups[-1] = [{"path": str(home / ".config/claude-link/plans"),
+                               "layout": "projects", "source": "实验计划"}]
+                self.pending = set(groups)
+                for key, entries in groups.items():
+                    threading.Thread(target=self._scan, args=(key, entries), daemon=True).start()
+                if not self.snapshots:
+                    self.lock.wait_for(lambda: not self.pending or any(
+                        snapshot["runs"] for k, snapshot in self.snapshots.items() if k != -1), timeout=.12)
+            runs, notes = {}, set()
+            for key, snapshot in sorted(self.snapshots.items()):
+                if snapshot["note"]:
+                    notes.add(snapshot["note"])
+                for row in snapshot["runs"]:
+                    runs.setdefault(row["path"], row)
+            actual = {(r["project"], r["name"], r["task"], r["seed"]) for r in runs.values() if not r["planned"] and r["report"]}
+            rows = [r for r in runs.values() if not r["planned"] or (r["project"], r["name"], r["task"], r["seed"]) not in actual]
+            rows.sort(key=lambda r: r["modifiedAt"], reverse=True)
+            if len(rows) > 256:
+                notes.add("仅列出最近 256 次运行")
+            if self.pending:
+                notes.add("正在更新实验目录…")
+            return {"runs": rows[:256], "note": " · ".join(sorted(notes)), "pending": bool(self.pending)}
+
+
+_catalog = ExperimentCatalog()
 
 
 def _step(value):
@@ -3680,17 +3797,24 @@ def _wandb_history(root, meta, url, notes):
     return None
 
 
-def experiment_run(root):
+def experiment_run(root, view="full"):
     root = root.resolve()
     meta = _run_meta(root)
     if meta is None:
         raise ValueError("未识别到实验，请选择运行目录")
     notes, values = [], {}
+    report = _preflight(meta)
+    if view == "report":
+        return {"series": [], "preflight": report}
     wandb = _read_object(root, "wandb-run.json")
     videos = _run_videos(root, meta, wandb, notes)
     url = _run_wandb_url(root, meta, wandb)
     # The v1 projection uses the very same scalar payload as W&B, including late eval points.
     standard = meta.get("schema") == EXPERIMENT_SCHEMA and _member(root, "metrics.jsonl")
+    if view == "results" and standard:
+        return {"series": [], "videos": videos, "samples": _run_samples(root, notes, None),
+                "preflight": report, "hasCurves": True, "wandb": url,
+                "metricSource": "projection", "note": " · ".join(notes)}
     history = None if standard else _wandb_history(root, meta, url, notes)
     if history:
         media_root, rows = history
@@ -3742,8 +3866,11 @@ def experiment_run(root):
     for name, observations in values.items():
         points = [[x, y] for x, y in sorted(observations.items())]
         series.append({"name": name, "axis": "step", "count": len(points), "points": _sample_curve(points)})
-    samples = _run_samples(root, notes, last)
-    return {"series": series, "videos": videos, "samples": samples,
+    samples = [] if view == "curves" else _run_samples(root, notes, last)
+    has_text = bool(samples) or (view == "curves" and any(_member(root, name) for name in
+                ("rollouts.jsonl", "examples.jsonl", "baseline.json", "final.json")))
+    return {"series": [] if view == "results" else series, "videos": videos, "samples": samples,
+            "preflight": report, "hasText": has_text, "hasCurves": bool(series),
             "wandb": url, "metricSource": "wandb" if history else "projection" if standard else "local",
             "note": " · ".join(notes)}
 
@@ -3787,7 +3914,13 @@ class BridgeHandler(BaseHTTPRequestHandler):
         self, status: int, payload: Any, headers: dict[str, str] | None = None
     ) -> None:
         body = json_dumps(payload).encode("utf-8")
+        compress = (self.path.startswith("/v1/experiments") and len(body) >= 4096
+                    and "gzip" in [v.strip().lower() for v in self.headers.get("Accept-Encoding", "").split(",")])
+        if compress:
+            body = gzip.compress(body, compresslevel=2)
         self.send_response(status)
+        if compress:
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
@@ -3835,13 +3968,18 @@ class BridgeHandler(BaseHTTPRequestHandler):
             if parts == ["v1", "experiments"]:
                 raw = query.get("path", [None])[0]
                 directory = self.state._resolve_filesystem_path(raw) if raw else None
-                self._send_json(HTTPStatus.OK, experiment_index(directory))
+                if directory is None and query.get("progressive") == ["1"]:
+                    index = _catalog.read(refresh=query.get("refresh") == ["1"])
+                else:
+                    index = experiment_index(directory)
+                self._send_json(HTTPStatus.OK, index)
                 return
             if parts == ["v1", "experiments", "run"]:
                 raw = query.get("path", [None])[0]
                 if not raw:
                     raise ValueError("缺少实验路径")
-                self._send_json(HTTPStatus.OK, experiment_run(self.state._resolve_filesystem_path(raw)))
+                view = query.get("view", ["full"])[0]
+                self._send_json(HTTPStatus.OK, experiment_run(self.state._resolve_filesystem_path(raw), view))
                 return
             if parts == ["v1", "files", "curves"]:
                 path = self.state.resolve_file_content(query.get("path", [None])[0])

@@ -5,15 +5,33 @@ import kotlin.math.abs
 
 data class LabRun(val project: String, val name: String, val task: String, val seed: String,
                   val path: String, val source: String, val modifiedAt: String,
-                  val video: Boolean, val text: Boolean, val check: Boolean) {
+                  val video: Boolean, val text: Boolean, val check: Boolean,
+                  val planned: Boolean = false, val report: Boolean = false) {
     val title get() = if (task.isBlank()) name else task + if (seed.isBlank()) "" else "  ·  Seed $seed"
 }
 
-data class LabIndex(val runs: List<LabRun>, val note: String)
+data class LabIndex(val runs: List<LabRun>, val note: String, val pending: Boolean = false)
 data class RunClip(val step: Long, val path: String, val title: String, val stats: Map<String,String>)
 data class Rollout(val step: Long, val id: String, val kind: String, val prompt: String, val response: String,
                    val reference: String, val evidence: String, val scores: Map<String,String>)
-data class LabDetail(val curves: Curves, val clips: List<RunClip>, val samples: List<Rollout>, val wandb: String, val source: String)
+data class Preflight(val objective: String, val duration: String, val dataset: String, val environment: String,
+                     val metrics: Map<String, String>, val method: String, val resources: String,
+                     val evaluation: String, val notes: String)
+data class LabDetail(val curves: Curves, val clips: List<RunClip>, val samples: List<Rollout>, val wandb: String,
+                     val source: String, val report: Preflight? = null, val hasText: Boolean = samples.isNotEmpty(),
+                     val hasCurves: Boolean = curves.metrics.isNotEmpty())
+
+/** One server session, small enough to avoid retaining a whole history of responses. */
+internal class LabCache<T>(private val limit: Int, private val clock: () -> Long) {
+    private val entries = LinkedHashMap<String, Pair<Long, T>>(limit, 0.75f, true)
+    fun peek(key: String) = entries[key]?.second
+    fun fresh(key: String) = entries[key]?.let { clock() - it.first < 10_000 } == true
+    fun put(key: String, value: T) {
+        entries[key] = clock() to value
+        if (entries.size > limit) entries.remove(entries.keys.first())
+    }
+    fun clear() = entries.clear()
+}
 
 private fun <T> JSONObject.rows(key: String, parse: (JSONObject) -> T): List<T> {
     val arr = optJSONArray(key) ?: return emptyList()
@@ -28,8 +46,9 @@ private fun JSONObject.fields(key: String): Map<String,String> {
 fun parseLabIndex(json: JSONObject) = LabIndex(json.rows("runs") {
     LabRun(it.getString("project"), it.getString("name"), it.optString("task"), it.optString("seed"),
         it.getString("path"), it.optString("source"), it.optString("modifiedAt"),
-        it.optBoolean("video"), it.optBoolean("text"), it.optBoolean("check"))
-}, json.optString("note"))
+        it.optBoolean("video"), it.optBoolean("text"), it.optBoolean("check"),
+        it.optBoolean("planned"), it.optBoolean("report"))
+}, json.optString("note"), json.optBoolean("pending"))
 
 private val primaryMetrics = listOf("train/mean_reward", "train/reward", "train/loss",
     "eval/correct","eval/completion_fraction","eval/ppl","eval/loss","train/falls_per_1000_steps")
@@ -48,12 +67,19 @@ fun parseLabDetail(json: JSONObject): LabDetail {
     val url = json.optString("wandb").takeIf {
         it.matches(Regex("https://wandb[.]ai/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/runs/[A-Za-z0-9_-]+"))
     }.orEmpty()
+    val report = json.optJSONObject("preflight")?.takeIf { it.optString("objective").isNotBlank() }?.let {
+        Preflight(it.optString("objective"), it.optString("duration"), it.optString("dataset"),
+            it.optString("environment"), it.fields("metrics"), it.optString("method"),
+            it.optString("resources"), it.optString("evaluation"), it.optString("notes"))
+    }
     return LabDetail(data.copy(metrics = sorted), json.rows("videos") {
         RunClip(it.getLong("step"), it.getString("path"), it.optString("title"), it.fields("metrics"))
     }, json.rows("samples") {
         Rollout(it.getLong("step"), it.getString("id"), it.optString("kind"), it.optString("prompt"),
             it.optString("response"), it.optString("reference"), it.optString("evidence"), it.fields("scores"))
-    }, url, json.optString("metricSource"))
+    }, url, json.optString("metricSource"), report,
+        json.optBoolean("hasText", (json.optJSONArray("samples")?.length() ?: 0) > 0),
+        json.optBoolean("hasCurves", sorted.isNotEmpty()))
 }
 
 fun nearestStep(steps: List<Long>, picked: Long?): Long? =
