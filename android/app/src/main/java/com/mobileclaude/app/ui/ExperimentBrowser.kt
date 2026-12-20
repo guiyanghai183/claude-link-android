@@ -182,7 +182,7 @@ private fun RunList(vm: AppViewModel, index: LabIndex, charts: Boolean) {
                                 if (run.text) "文本样本" else null, if (run.report && !run.planned) "实验前报告" else null,
                                 formatCliSessionTime(run.modifiedAt)).joinToString(" · "))
                         }
-                        Text("›",fontSize = 24.sp,color = c.onSurfaceVariant)
+                        CopyNameButton(run.copyNames())
                     }
                 }
             }
@@ -207,6 +207,7 @@ private fun RunDetail(vm: AppViewModel, run: LabRun, data: LabDetail, charts: Bo
                     Text(run.title, fontWeight = FontWeight.Bold,fontSize = 20.sp)
                     Caption(listOf(run.source,run.name).filter { it.isNotBlank() }.joinToString(" · "))
                 }
+                CopyNameButton(run.copyNames())
                 if (data.wandb.isNotBlank()) TextButton({
                     runCatching { uri.openUri(data.wandb) }.onFailure { vm.showError("无法打开 W&B 链接") }
                 }) { Text("W&B ↗") }

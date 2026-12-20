@@ -166,6 +166,7 @@ internal fun HistorySheet(vm: AppViewModel) {
                                     Text((if (existing) "已打开  ·  " else if (session.running) "运行中  ·  " else "") +
                                         formatCliSessionTime(session.updatedAt), fontSize = 12.sp, color = c.primary)
                                 }
+                                if (session.title.isNotBlank()) CopyNameButton(listOf("任务名" to session.title))
                             }
                         }
                     }

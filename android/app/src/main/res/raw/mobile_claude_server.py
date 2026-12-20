@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 
-APP_VERSION = "0.4.9"
+APP_VERSION = "0.4.10"
 DEFAULT_PORT = 18765
 RETENTION_DAYS = 7
 MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -520,7 +520,7 @@ def _parse_gpuq_list(output: str) -> list[dict[str, Any]]:
                     "gpuIndices": "" if gpu_indices == "-" else gpu_indices,
                     "pid": _optional_int(values["PID"]),
                     "priority": priority,
-                    "name": clean_text(values["名称"]).strip()[:200] or f"任务 {job_id}",
+                    "name": clean_text(values["名称"]).strip()[:512] or f"任务 {job_id}",
                     "waited": values["已等待"].strip(),
                     "running": values["已运行"].strip(),
                     "diskReadRate": _gpuq_rate(values, "盘读"),
@@ -551,7 +551,7 @@ def _parse_gpuq_list(output: str) -> list[dict[str, Any]]:
             "gpuIndices": "",
             "pid": None,
             "priority": 0,
-            "name": clean_text(match.group("name")).strip()[:200] or f"任务 {job_id}",
+            "name": clean_text(match.group("name")).strip()[:512] or f"任务 {job_id}",
             "waited": "-",
             "running": "-",
             "diskReadRate": "",
@@ -3454,10 +3454,10 @@ def _index_entry(root, project, source, planned):
         folder = root.parent
         fallback = folder.parent.name if folder.name in ("results", "run_tmp") else folder.name
         return {
-            "project": str(meta.get("project") or project or fallback)[:128],
-            "name": str(meta.get("run_id") or root.name)[:180],
+            "project": str(meta.get("project") or project or fallback)[:512],
+            "name": str(meta.get("run_id") or root.name)[:512],
             "check": bool(meta.get("check") or "-check-" in root.name),
-            "task": str(meta.get("task") or "")[:96], "seed": str(meta.get("seed", ""))[:40],
+            "task": str(meta.get("task") or "")[:512], "seed": str(meta.get("seed", ""))[:40],
             "path": str(root), "source": source[:60], "modifiedAt": utc_iso(modified),
             "planned": planned, "report": bool(report),
             "text": bool("rollouts.jsonl" in files or "examples.jsonl" in files),

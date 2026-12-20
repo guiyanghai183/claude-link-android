@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -1273,13 +1274,17 @@ private fun GpuQueueJobCard(job: GpuQueueJob) {
                 Text("#${job.id}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
             }
             Spacer(Modifier.height(5.dp))
-            Text(
-                job.name.ifBlank { "任务 ${job.id}" },
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 12.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    job.name.ifBlank { "任务 ${job.id}" },
+                    modifier = Modifier.weight(1f),
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (job.name.isNotBlank()) CopyNameButton(listOf("任务名" to queueTaskName(job.name)))
+            }
             Spacer(Modifier.height(9.dp))
             GpuQueueMetricRow(
                 leftLabel = "GPU / 申请数",
@@ -1674,6 +1679,12 @@ private fun CodexWindowsScreen(viewModel: AppViewModel) {
                         enabled = windows.size < 6 && !viewModel.busy,
                         onClick = { actionsExpanded = false; handoffScanner.launch(claudeLinkHandoffScanOptions()) },
                     )
+                    if (active != null && active.title.isNotBlank()) {
+                        DropdownMenuItem(
+                            text = { Text("复制任务名") },
+                            onClick = { actionsExpanded = false; copyName(context, "任务名", active.title) },
+                        )
+                    }
                     if (active?.sharedTerminalTarget != null) {
                         DropdownMenuItem(
                             text = { Text(if (desktopCommandCopied) "已复制桌面连接" else "复制桌面连接") },
@@ -1921,7 +1932,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.CodexTerminalPane(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (window.mode == "codex") {
-                    CodexKeyButton("Alt+↑", connected) { viewModel.sendCodexKey("\u001b[1;3A") }
+                    CodexKeyButton("Shift+←", connected) { viewModel.sendCodexKey(CODEX_SHIFT_LEFT) }
                     CodexKeyButton("1", connected) { viewModel.sendCodexKey("1") }
                     CodexKeyButton("2", connected) { viewModel.sendCodexKey("2") }
                     CodexKeyButton("3", connected) { viewModel.sendCodexKey("3") }
@@ -2014,13 +2025,14 @@ private fun CodexKeyButton(label: String, enabled: Boolean, onClick: () -> Unit)
     TextButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier.width(if (label.length > 5) 106.dp else 49.dp),
+        modifier = Modifier.widthIn(min = if (label.length > 5) 72.dp else 49.dp),
         contentPadding = PaddingValues(horizontal = 3.dp, vertical = 0.dp),
     ) {
-        Text(label, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+        Text(label, fontFamily = FontFamily.Monospace, fontSize = 11.sp, maxLines = 1)
     }
 }
 
+internal const val CODEX_SHIFT_LEFT = "\u001b[1;2D"
 private const val CODEX_RESIZE_DEBOUNCE_MILLIS = 180L
 private const val CODEX_SCROLL_BOTTOM_THRESHOLD_PX = 24
 

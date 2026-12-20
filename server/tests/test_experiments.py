@@ -229,3 +229,10 @@ class ExperimentTests(unittest.TestCase):
         safe = bridge.experiment_run(self.root, "report")
         self.assertNotIn("redacted", json.dumps(safe))
         self.assertEqual(safe["preflight"]["metrics"], {})
+
+    def test_copy_names_are_not_shortened_to_display_width(self):
+        raw = {"project": "p" * 140, "task": "实验" * 65, "run_id": "r" * 210}
+        self.write("run.json", {"schema": "claude-link/v1", **raw})
+        [row] = bridge.experiment_index(self.root)["runs"]
+        self.assertEqual((row["project"], row["task"], row["name"]),
+                         (raw["project"], raw["task"], raw["run_id"]))
