@@ -105,7 +105,7 @@ jobs:
             --arg versionName "$VERSION_NAME" \
             --arg apkUrl "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG_NAME/$APK_NAME" \
             --arg sha256 "$SHA256" \
-            --arg releaseNotes "新增划词翻译及整题翻译，原文和译文支持公式排版。在“服务器 → 划词翻译”填入百炼北京地域 API Key。训练曲线支持全屏和双指缩放。" \
+            --arg releaseNotes "Codex 新增当前窗口的对话记录和提问目录，支持加载更早消息、跳到最新回复。优化长文排版，修复桌面续聊后历史消失。更新后请重新连接 SSH，同步服务器端程序。" \
             '{versionCode:$versionCode,versionName:$versionName,apkUrl:$apkUrl,sha256:$sha256,releaseNotes:$releaseNotes}' \
             > latest.json
           echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"

@@ -555,6 +555,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    internal suspend fun transcript(window: String, before: String) =
+        callBridge { it.transcript(window, before) }
+
     fun showCliSessionPicker(mode: String) {
         require(mode == "codex")
         cliSessionPickerGeneration += 1

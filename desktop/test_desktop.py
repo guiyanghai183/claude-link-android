@@ -84,6 +84,16 @@ class DesktopTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             self.catalog.messages(self.cloud)
 
+    def test_log_second_page(self):
+        rows = [{"type":"session_meta","payload":{"id":self.ident}}]
+        rows.extend({"type":"event_msg","payload":{"type":"user_message","message":str(i)}} for i in range(43))
+        Path(str(self.log)+'.zst').write_bytes(zstandard.ZstdCompressor().compress(
+            b'\n'.join(json.dumps(row).encode() for row in rows)))
+        first = self.catalog.messages(self.ident)
+        older = self.catalog.messages(self.ident, first["next"])
+        self.assertEqual([m["text"] for m in older["messages"]+first["messages"]], list(map(str,range(43))))
+        self.assertIsNone(older["next"])
+
     def test_compressed_fallback(self):
         rows = [{"type":"session_meta","payload":{"id":self.ident}},
                 {"type":"event_msg","payload":{"type":"user_message","message":"start"}},

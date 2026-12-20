@@ -188,11 +188,18 @@ class Catalog:
             more = page(self.export[ident])
             return {"messages": messages[::-1], "next": more}
         try:
-            more = page(self._items(ident))
+            # An empty page at a nonzero offset can still belong to SQLite.
+            # Only fall back when this thread has no visible indexed rows.
+            import itertools
+            rows = iter(self._items(ident))
+            first = next(rows, None)
+            if first is not None:
+                more = page(itertools.chain((first,), rows))
+                return {"messages": messages[::-1], "next": more if more and more < 3000 else None}
         except (OSError, sqlite3.Error):
             messages.clear()
             more = None
-        if not messages and offset == 0:
+        if not messages:
             recent = deque(maxlen=3000)
             for role, body in self._log(ident, local[ident][1]):
                 recent.append((role, body[:40001]))

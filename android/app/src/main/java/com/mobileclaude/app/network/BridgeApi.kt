@@ -47,6 +47,11 @@ class BridgeApi(private val localPort: Int) {
         .getJSONArray("chats")
         .mapObjects(::parseChat)
 
+    internal fun transcript(window: String, before: String): Pair<List<DesktopMessage>, String> {
+        val json = request("GET", "/v1/codex/${encodeQueryParameter(window)}/transcript?before=${encodeQueryParameter(before)}")
+        return DesktopPage.read(json).messages to json.optString("before", "")
+    }
+
     fun listCliSessions(mode: String): List<CliSession> {
         require(mode == "codex" || mode == "qodercn")
         return request("GET", "/v1/$mode/sessions").getJSONArray("sessions").mapObjects(::parseCliSession)

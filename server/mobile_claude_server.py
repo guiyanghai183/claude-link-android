@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 
-APP_VERSION = "0.4.5"
+APP_VERSION = "0.4.8"
 DEFAULT_PORT = 18765
 RETENTION_DAYS = 7
 MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -845,6 +845,90 @@ def cli_tmux_window_ids(chats: list[dict[str, Any]], mode: str) -> dict[str, str
                 terminals[columns[2]] = names[name]
     return {session_id: terminals[terminal] for session_id, terminal in active.items()
             if terminal in terminals}
+
+
+def reverse_events(stream, end):
+    """Yield complete JSON lines backwards with their byte offsets, even across UTF-8 boundaries."""
+    tail = b""
+    while end:
+        start = max(0, end - 65536)
+        stream.seek(start)
+        chunk = stream.read(end - start)
+        if len(chunk) != end - start:
+            raise ValueError("会话已变化，请刷新")
+        parts = chunk.split(b"\n")
+        pos = end
+        for part in reversed(parts[1:]):
+            pos -= len(part)
+            if tail is not None and len(part) + len(tail) <= 2**21:
+                yield pos, part + tail
+            pos -= 1
+            tail = b""
+        tail = parts[0] + tail if tail is not None and len(parts[0]) + len(tail) <= 2**21 else None
+        end = start
+    if tail:
+        yield 0, tail
+
+
+def codex_transcript(chat, cursor="", home=None):
+    if chat["mode"] != "codex":
+        raise ValueError("仅支持 Codex 窗口")
+    live = [sid for sid, wid in cli_tmux_window_ids([chat], "codex").items()
+            if wid == chat["id"] and uuid.UUID(sid).version != 5]
+    if len(live) > 1:
+        raise ValueError("无法唯一识别当前会话")
+    sid = live[0] if live else chat.get("cliSessionId")
+    empty = {"messages": [], "before": ""}
+    if not sid:
+        return empty
+    sid = str(uuid.UUID(sid))
+    root = ((home or Path.home()) / ".codex/sessions").resolve()
+    for path in root.glob("*/*/*/*" + sid + ".jsonl"):
+        if path.is_symlink() or not path.resolve().is_relative_to(root) or not path.is_file():
+            continue
+        with path.open("rb") as stream:
+            meta = json.loads(stream.readline(2**21))
+            if meta.get("type") != "session_meta" or meta["payload"].get("id") != sid:
+                continue
+            end = stream.seek(0, os.SEEK_END)
+            if cursor:
+                key, _, position = cursor.partition(":")
+                if key != sid or not position.isdecimal() or not 0 < int(position) <= end:
+                    raise ValueError("会话已变化，请刷新")
+                end = int(position)
+                stream.seek(end - 1)
+                if stream.read(1) != b"\n":
+                    raise ValueError("无效的分页位置")
+            messages, size, before = [], 0, ""
+            for pos, line in reverse_events(stream, end):
+                if b'event_msg' not in line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+                if not isinstance(row, dict) or row.get("type") != "event_msg":
+                    continue
+                item = row.get("payload")
+                if not isinstance(item, dict):
+                    continue
+                if item.get("type") == "user_message":
+                    role = "user"
+                elif item.get("type") == "agent_message" and item.get("phase") in (None, "final_answer"):
+                    role = "assistant"
+                else:
+                    continue
+                body = item.get("message")
+                if not isinstance(body, str) or not body.strip():
+                    continue
+                if len(messages) >= 40 or size >= 160000:
+                    before = f"{sid}:{oldest}"
+                    break
+                oldest = pos
+                messages.append({"role": role, "text": body[:40000] + ("\n…（长消息已截断）" if len(body)>40000 else "")})
+                size += len(body)
+            return {"messages": messages[::-1], "before": before}
+    return empty
 
 
 def codex_session_titles(home: Path) -> dict[str, str]:
@@ -3773,6 +3857,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 return
             if len(parts) == 3 and parts[0] == "v1" and parts[1] in CLI_WINDOW_MODES and parts[2] == "sessions":
                 self._send_json(HTTPStatus.OK, {"sessions": self.state.cli_sessions(parts[1])})
+                return
+            if len(parts) == 4 and parts[:2] == ["v1", "codex"] and parts[3] == "transcript":
+                chat = self.state.store.get_chat(parts[2])
+                self._send_json(HTTPStatus.OK, codex_transcript(chat, query.get("before", [""])[0]))
                 return
             if parts == ["v1", "chats"]:
                 self.state.cleanup_expired()

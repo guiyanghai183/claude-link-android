@@ -130,8 +130,13 @@ internal fun DesktopHistory(vm: AppViewModel) {
             if (selected == null) {
                 if (index == null) index = withContext(Dispatchers.IO) { active.index() }
             } else {
-                val result = withContext(Dispatchers.IO) { active.messages(selected,page) }
-                messages = result.messages + (if (page == 0) emptyList() else messages)
+                val previous = messages
+                val result = withContext(Dispatchers.IO) {
+                    val first = active.messages(selected, page)
+                    if (page != 0) DesktopPage(first.messages + previous, first.next)
+                    else refreshTranscript(previous, first) { active.messages(selected, it) }
+                }
+                messages = result.messages
                 next = result.next
             }
         } catch (e: CancellationException) {
@@ -225,36 +230,8 @@ internal fun DesktopHistory(vm: AppViewModel) {
                     Text("只读连接。要发消息，请在电脑端暂停共享，勾选允许续聊并恢复共享，再刷新列表。",
                         fontSize = 12.sp, color = colors.onSurfaceVariant, modifier = Modifier.padding(vertical = 6.dp))
                 }
-                LazyColumn(Modifier.weight(1f),state = messagesState,reverseLayout = true,
-                    contentPadding = PaddingValues(vertical = 12.dp),verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    itemsIndexed(visible.asReversed(), key = { i,_ -> i }) { _, message ->
-                        val mine = message.role == "user"
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
-                            Surface(shape = RoundedCornerShape(18.dp),color = if (mine) colors.primaryContainer else colors.surface,
-                                modifier = Modifier.fillMaxWidth(if (mine) .88f else .97f)) {
-                                Column(Modifier.padding(14.dp)) {
-                                    var selecting by remember(message.text) { mutableStateOf(false) }
-                                    Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
-                                        Text(if (mine) "你" else if (selected.kind == "chatgpt") "ChatGPT" else "Codex",
-                                            Modifier.weight(1f),fontSize = 12.sp,fontWeight = FontWeight.Bold)
-                                        if (!mine) TextButton({ selecting = !selecting },
-                                            contentPadding = PaddingValues(horizontal = 8.dp,vertical = 0.dp)) {
-                                            Text(if (selecting) "返回排版" else "选译",fontSize = 12.sp)
-                                        }
-                                    }
-                                    if (mine || selecting) {
-                                        ReadingText(message.text)
-                                    } else {
-                                        ReplyMarkdown(message.text)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    next?.let { earlier -> item {
-                        TextButton({ offset = earlier; reload++ }, enabled = !busy) { Text("加载更早消息") }
-                    } }
-                }
+                Transcript(visible, messagesState, if (selected.kind == "chatgpt") "ChatGPT" else "Codex",
+                    busy, next != null, older = { next?.let { offset = it; reload++ } })
                 if (canSend) key(selected.id) {
                     DesktopComposer(pair!!,selected,messages,messagesState,live,
                         show = { live = it },onCompleted = {

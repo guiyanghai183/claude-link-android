@@ -94,9 +94,9 @@ internal fun ReplyMarkdown(source: String) {
     val root = current?.second
     SelectionContainer {
         if (root == null) {
-            Text(source, fontSize = 15.sp, lineHeight = 23.sp)
+            Text(source, fontSize = 16.sp, lineHeight = 26.sp)
         } else {
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 for (block in root.children()) ReplyBlock(block)
             }
         }
@@ -104,7 +104,7 @@ internal fun ReplyMarkdown(source: String) {
 }
 
 @Composable
-private fun InlineText(node: Node, size: Int = 15, bold: Boolean = false) {
+private fun InlineText(node: Node, size: Int = 16, bold: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     val handler = LocalUriHandler.current
     val context = LocalContext.current
@@ -116,7 +116,7 @@ private fun InlineText(node: Node, size: Int = 15, bold: Boolean = false) {
                 .onFailure { Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show() }
         }
     }
-    Text(text, fontSize = size.sp, lineHeight = (size + 8).sp,
+    Text(text, fontSize = size.sp, lineHeight = (size + 10).sp,
         fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal)
 }
 
@@ -125,7 +125,7 @@ private fun ReplyBlock(block: Node) {
     when (block) {
         is Heading -> InlineText(block, when (block.level) { 1 -> 22; 2 -> 20; 3 -> 18; else -> 16 }, true)
         is ThematicBreak -> HorizontalDivider()
-        is HtmlBlock -> Text(block.literal, fontSize = 15.sp, lineHeight = 23.sp)
+        is HtmlBlock -> Text(block.literal, fontSize = 16.sp, lineHeight = 26.sp)
         is FencedCodeBlock -> ReplyCode(block.literal, block.info.orEmpty().substringBefore(' ').take(24))
         is IndentedCodeBlock -> ReplyCode(block.literal, "")
         is ListBlock -> {
@@ -134,7 +134,7 @@ private fun ReplyBlock(block: Node) {
                 for ((index, item) in block.children().withIndex()) {
                     Row {
                         Text(if (start == null) "•" else "${start + index}.",
-                            color = MaterialTheme.colorScheme.primary, fontSize = 15.sp, lineHeight = 23.sp,
+                            color = MaterialTheme.colorScheme.primary, fontSize = 16.sp, lineHeight = 26.sp,
                             modifier = Modifier.padding(end = 7.dp))
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             for (child in item.children()) ReplyBlock(child)

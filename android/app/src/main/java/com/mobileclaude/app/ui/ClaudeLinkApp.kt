@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.material3.FilterChip
 import androidx.activity.compose.rememberLauncherForActivityResult
 import com.mobileclaude.app.data.isCurveFile
 import com.mobileclaude.app.data.isEventLog
@@ -1658,7 +1659,7 @@ private fun CodexWindowsScreen(viewModel: AppViewModel) {
                 }
             }
             TextButton(onClick = { viewModel.showCliSessionPicker("codex") }, enabled = !viewModel.busy) {
-                Text("历史", fontWeight = FontWeight.SemiBold)
+                Text("切换会话", fontWeight = FontWeight.SemiBold)
             }
             IconButton(onClick = viewModel::createCodexWindow, enabled = windows.size < 6 && !viewModel.busy) {
                 Icon(Icons.Default.Add, contentDescription = "新对话", tint = MaterialTheme.colorScheme.primary)
@@ -1798,6 +1799,22 @@ private fun androidx.compose.foundation.layout.ColumnScope.CodexTerminalPane(
     val connected = status is TerminalStatus.Connected
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    var reading by rememberSaveable(window.id) { mutableStateOf(false) }
+    if (window.mode == "codex") {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(!reading, { reading = false }, { Text("实时终端") })
+            FilterChip(reading, {
+                keyboardController?.hide()
+                focusManager.clearFocus(force = true)
+                reading = true
+            }, { Text("对话记录") })
+        }
+        if (reading) {
+            BackHandler { reading = false }
+            ServerTranscript(viewModel, window.id)
+            return
+        }
+    }
     val terminalScrollState = rememberLazyListState()
     val terminalScrollScope = rememberCoroutineScope()
     var followTerminalOutput by remember(window.id) { mutableStateOf(true) }

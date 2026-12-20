@@ -14,7 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mobile_claude_server import (  # noqa: E402
     BridgeServer, ServiceState, Store, active_cli_session_ids,
-    cli_tmux_window_ids, discover_cli_sessions,
+    cli_tmux_window_ids, discover_cli_sessions, codex_transcript,
 )
 
 
@@ -44,6 +44,35 @@ class CliSessionTests(unittest.TestCase):
         self.project = self.home / "project"
         self.project.mkdir()
         self.store = Store(self.home / "history.sqlite3")
+
+    @patch("mobile_claude_server.cli_tmux_window_ids", return_value={})
+    def test_transcript_pages(self, windows):
+        sid = str(uuid.uuid4())
+        chat = {"id":"window","mode":"codex","cliSessionId":sid}
+        path = write_session(self.home, "codex", sid, self.project)
+        def append(kind, message, phase=None):
+            with path.open("a",encoding="utf-8") as f:
+                f.write(json.dumps({"type":"event_msg","payload":{
+                    "type":kind,"message":message,"phase":phase}},ensure_ascii=False)+"\n")
+        for n in range(24):
+            append("user_message","继续")
+            append("agent_message","进度","commentary")
+            append("agent_message",str(n),"final_answer")
+        append("agent_reasoning","隐藏"*50000)
+        first = codex_transcript(chat,home=self.home)
+        append("user_message","新增")
+        earlier = codex_transcript(chat,first["before"],self.home)
+        rows = earlier["messages"] + first["messages"]
+        self.assertEqual(len(rows),49)
+        self.assertEqual(rows[0]["text"], "已有对话")
+        self.assertEqual([r["text"] for r in rows[2::2]],list(map(str,range(24))))
+        self.assertFalse(earlier["before"])
+        with self.assertRaises(ValueError):
+            codex_transcript(chat,str(uuid.uuid4())+":12",self.home)
+        windows.return_value = {sid:"window"}
+        self.assertEqual(codex_transcript(dict(chat,cliSessionId=None),home=self.home)["messages"][-1]["text"],"新增")
+        path.write_text('{"type":"session_meta","payload":{"id":"other"}}\n',encoding="utf-8")
+        self.assertFalse(codex_transcript(chat, home=self.home)["messages"])
 
     def tearDown(self):
         self.store.connection().close()

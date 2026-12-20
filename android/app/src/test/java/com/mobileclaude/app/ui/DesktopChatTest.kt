@@ -10,6 +10,17 @@ class DesktopChatTest {
     private val answer = DesktopMessage("assistant","你好")
     private val running = DesktopTurn("running","key",prompt.text,answer.text,"")
 
+    @Test fun refreshKeepsOlderPagesAndRepeatedQuestions() {
+        val old = (1..40).flatMap { listOf(prompt, answer.copy(text = it.toString())) }
+        val updated = old + listOf(prompt, answer)
+        fun page(offset: Int): DesktopPage {
+            val remaining = updated.dropLast(offset)
+            return DesktopPage(remaining.takeLast(40), (offset + 40).takeIf { remaining.size > 40 })
+        }
+        assertEquals(DesktopPage(updated, null), refreshTranscript(old, page(0), ::page))
+        assertEquals(old.size, refreshSize(old, old.takeLast(40)))
+    }
+
     @Test fun oldConnectionsRemainReadOnly() {
         assertFalse(DesktopIndex.read(JSONObject("""{"threads":[]}""")).codexChat)
         assertTrue(DesktopIndex.read(JSONObject("""{"threads":[],"codexChat":true}""")).codexChat)
