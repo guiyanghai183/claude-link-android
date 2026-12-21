@@ -1,8 +1,8 @@
 # 在手机上查看训练曲线与评估结果
 
-连接 SSH 服务器，切到“曲线”或“结果”。这两个入口会保留同一次运行和选中的训练步。选择指标卡片可切换大图，左右滑动读取数值。点“查看最近的评估结果”打开最接近的实测评估。若距离相同，选择较早一步。没有插值，也不会自动拉取 W&B 云端数据。
+连接 SSH 服务器，切到“曲线”或“结果”。这两个入口会保留同一次运行和选中的训练步。选择指标卡片可切换大图，左右滑动读取数值。点“查看最近的评估结果”打开最接近的实测评估。若距离相同，选择较早一步。没有插值，也不会自动拉取 SwanLab 云端数据。
 
-结果页可以切换视频、选择评估步、按题目搜索和对照同题早期回答。只有样本 ID 与题目都相同时才对照。点击 W&B 链接会打开该运行的页面，可能需要登录。右上角“文件”保留原先的文件浏览、图片和日志预览。
+结果页可以切换视频、选择评估步、按题目搜索和对照同题早期回答。只有样本 ID 与题目都相同时才对照。点击 SwanLab 链接会打开该运行的页面，可能需要登录。右上角“文件”保留原先的文件浏览、图片和日志预览。
 
 ## 实验前报告
 
@@ -28,12 +28,13 @@ report = {
 register_plan(project="demo", run_id="aug-s7", task="分类", seed=7, preflight=report)
 
 # 实际作业启动后使用队列分配的 root，目录名为 aug-s7
-recorder = RunRecorder(root, project="demo", task="分类", seed=7, run=run)
+with RunRecorder.online(root, project="demo", task="分类", seed=7) as recorder:
+    recorder.metrics(step, {"train/loss": float(loss)})
 ```
 
 计划存放在 SSH 用户的 `~/.config/claude-link/plans/<project>/<run_id>/run.json`，不会占用训练目录。启动后记录器将报告复制到该次运行的 `run.json`，也可显式传入 `preflight=report`。旧记录器若未内嵌，服务器按 project、run_id、task、seed 匹配。运行出现后，同一计划在列表中自动合并。RAM 与归档的两份实际运行仍分别显示。计划条目不代表作业已提交。
 
-报告只包含可展示的字段。objective、duration、metrics 和 dataset 或 environment 必填。可另填 method、resources、evaluation、notes。文本最长 2000 字，指标 1–32 项，总大小不超过 32 KiB。指标键与 W&B 和本地标量一致。仅在已获授权时将同一份报告写入 W&B config。离线查看无需连接 W&B。
+报告只包含可展示的字段。objective、duration、metrics 和 dataset 或 environment 必填。可另填 method、resources、evaluation、notes。文本最长 2000 字，指标 1–32 项，总大小不超过 32 KiB。指标键与 SwanLab 和本地标量一致。仅在已获授权时将同一份报告写入 SwanLab config。离线查看无需连接 SwanLab。
 
 ## 加载与刷新
 
@@ -73,34 +74,38 @@ recorder = RunRecorder(root, project="demo", task="分类", seed=7, run=run)
 ```python
 from claude_link_run import RunRecorder
 
-# root 为本次运行的输出目录，run 为既有 W&B run，离线无 SDK 时可传 None。
-recorder = RunRecorder(root, project=project, task=task, seed=seed, run=run)
-recorder.metrics(step, {"train/loss": float(loss)})
-recorder.rollout(step, sample_id=sample_id, prompt=prompt, response=response)
-# 视频写完后登记，需有 ffprobe。已获授权时可选 publish_media=True。
-recorder.video(step, episode_id=episode_id, file=relative_mp4, title=title, metrics=scores)
+# root 是本次运行的输出目录，只有 rank 0 执行
+with RunRecorder.online(root, project=project, task=task, seed=seed) as recorder:
+    recorder.metrics(step, {"train/loss": float(loss)})
+    recorder.rollout(step, sample_id=sample_id, prompt=prompt, response=response)
+    # 视频写完后登记，需有 ffprobe。
+    recorder.video(step, episode_id=episode_id, file=relative_mp4, title=title, metrics=scores)
 ```
 
-只调用适用的方法。记录器面向全新运行，遇到已有清单或指标会拒绝覆盖。把同一个标量对象交给本地文件和 W&B，避免重复调用 run.log。W&B 使用自定义 step 以适配异步评估，App 直接读取同名指标。
+只调用适用的方法。记录器面向全新运行，遇到已有清单或指标会拒绝覆盖。把同一个标量对象交给本地文件和 SwanLab，避免重复调用 run.log。SwanLab 使用 run.log(scalars, step=step) 以适配异步评估，App 直接读取同名指标。
 
-### 可选的 W&B 历史读取
+### SwanLab 在线记录
 
-标准运行无需安装额外 SDK。若要兼容只有本地 W&B 原始记录的旧运行，在服务器用户的 `~/.config/claude-link/wandb-python` 放置指向已安装 wandb SDK 的受信任 Python 解释器的符号链接。服务仅离线读取本机的 `wandb/run-*/run-*.wandb` 或 `wandb/offline-run-*/run-*.wandb`，以及其中索引的本地视频。可在配置顶层加 `wandb_caches` 绝对路径数组，按 `<缓存根>/<run>/wandb` 匹配有明确 W&B ID 的记录。SDK 内部格式可能随版本变化。单文件上限 64 MiB，超时或不兼容时退回已有标量日志。
+在训练的 Python 环境中安装并登录 SwanLab（验证版本 0.10.7）。Linux 也可以将 `~/.config/claude-link/swanlab-python` 链接到已安装并登录 SDK 的 Python 解释器。记录器会优先在独立的 CPU 进程中调用它，不改变训练依赖。密钥只保留在服务器端。
 
-手机标明数据来源。W&B 运行记录为 SDK 读取的本地历史，统一指标为新规范写出的数据，本地指标日志为旧版兼容读取。不会自动上传数据或拉取云端私有记录。
+每次新实验由 rank 0 使用 `RunRecorder.online`。已由项目初始化时，可传入 `RunRecorder(..., run=run)` 复用已有 SwanLab 实例。使用上下文管理器或在结束时调用 `finish()`。单元测试只需 `RunRecorder(...)`。续训应明确恢复已有 ID 及本地写入位置，不能用新建接口覆盖旧目录。
+
+默认新建私有项目，只传递标量及必要的实验标识，禁用终端采集和环境探测。媒体只在显式传入 `publish_media=True` 时上传。初始化失败、离线或上报异常时仍保留本地记录。打开云端链接仅用于查看，核验需按真实 step 比较云端历史与本地值。可用 `Api().run("用户/项目/运行ID").metrics(["train/loss"], all=True)` 获取完整历史。
+
+手机只读取服务器本地的曲线、实验前报告、文本和视频。未提供本地文件的纯云端运行不会自动出现。
 
 ## Claude Link 实验产物规范（claude-link/v1）
 
-新增或修改训练、评估、推理代码时，保留原有 W&B 记录，同时在每个 run 根目录输出以下手机端可读的文件。W&B 用于跟踪，离线副本用于复核。不得把 W&B 登录密钥、环境变量、隐私样本或模型权重写入展示文件。
+新增或修改训练、评估、推理代码时，使用 SwanLab 记录，同时在每个 run 根目录输出以下手机端可读的文件。SwanLab 用于跟踪，离线副本用于复核。不得把 SwanLab 登录密钥、环境变量、隐私样本或模型权重写入展示文件。
 
 - 每次运行独立目录。沿用项目当前的作业调度和归档规则。不要覆盖旧运行。不同任务、种子、重跑分开，显式续训沿用 run_id 和步数。不要为整理旧数据重启训练。
 - 使用 UTF-8。全程只由 rank 0 或一个协调进程写。JSONL 每行一个完整对象并换行、及时 flush。JSON 和视频先写同目录临时文件，完成后原子替换。只记录确实测到的数值，禁止 NaN、Infinity。缺失字段省略，不补零。
-- step 统一为非负整数，表示已完成的优化器更新次数或 PPO 迭代次数，基线用 0。环境步数、样本数、token 数分别作为指标。W&B 采用同一个自定义 step，异步评估按对应权重的 step 对齐，不用到达次序、视频编号或 W&B 内部 _step。相同指标、相同 step 的最后一个有效值生效。
-- run.json 是清单，至少含 schema、project、run_id、task、seed、videos。另存 config.json 记录真实模型、数据版本、参数、代码版本、指标单位及定义。在线 run 建立后写入真实的 wandb_url。未上线时省略链接。可记录 status 和开始、完成时间，训练完成不代表已持久化。
-- metrics.jsonl 逐步追加标量，使用和 W&B 完全一致的指标名和值。采用 train/、loss/、eval/、progress/、memory/ 等前缀。训练与稀疏评估可以分行，优先记录 train/loss、train/mean_reward、eval/correct 等实际存在的量。初始化、渲染进度和调试日志另放 progress.jsonl。不要把问题、视频或多维张量混入标量。
+- step 统一为非负整数，表示已完成的优化器更新次数或 PPO 迭代次数，基线用 0。环境步数、样本数、token 数分别作为指标。SwanLab 采用同一个显式 step，异步评估按对应权重的 step 对齐，不用到达次序、视频编号或 日志行号。相同指标、相同 step 的最后一个有效值生效。
+- run.json 是清单，至少含 schema、project、run_id、task、seed、videos。另存 config.json 记录真实模型、数据版本、参数、代码版本、指标单位及定义。在线 run 建立后写入真实的 swanlab_url 和 swanlab_run_id。未上线时省略链接。可记录 status 和开始、完成时间，训练完成不代表已持久化。
+- metrics.jsonl 逐步追加标量，使用和 SwanLab 完全一致的指标名和值。采用 train/、loss/、eval/、progress/、memory/ 等前缀。训练与稀疏评估可以分行，优先记录 train/loss、train/mean_reward、eval/correct 等实际存在的量。初始化、渲染进度和调试日志另放 progress.jsonl。不要把问题、视频或多维张量混入标量。
 - 文本任务用 rollouts.jsonl，每条包括 step、sample_id、prompt、response。可选 kind、reference、evidence、correct、tokens、reward。跨步比较固定相同的 sample_id 和输入，重复采样用不同 ID。保留原始可见输出、工具返回和评分，拒绝用参考答案补齐失败回答。只放获准展示的固定样本。完整逐题评测另存。
 - 视频任务用 videos/step-00000200/episode-000.mp4 等相对路径。采用独立可播放 MP4、H.264、yuv420p，推荐 faststart，按真实帧率编码并记录 fps、duration_s、episode_id。视频成功关闭并验证能解码后，才向 run.json 的 videos 数组加入 step、file、title、metrics。file 必须位于本 run 内，不得写绝对路径或使用 ..。同一步的多个 episode 各有唯一文件名，聚合评估写回 metrics.jsonl 的 eval/*。保留失败回放，参考动作和真实策略分开标明。
-- 验收时核对 W&B 和本地的同一步指标、固定样本及视频，检查相对路径、关键帧解码及实际步数。资源不足时缩减展示样本，保留完整原始记录。不要仅凭 W&B 上传、训练退出或能在手机预览就声明已归档。
+- 验收时核对 SwanLab 和本地的同一步指标、固定样本及视频，检查相对路径、关键帧解码及实际步数。资源不足时缩减展示样本，保留完整原始记录。不要仅凭 SwanLab 上传、训练退出或能在手机预览就声明已归档。
 
 ### 最小格式示例
 
@@ -130,8 +135,8 @@ recorder.video(step, episode_id=episode_id, file=relative_mp4, title=title, metr
 ## 兼容历史实验
 
 - 语言模型的 `metrics.jsonl` 以 step 为横轴。缺少 rollouts.jsonl 时读取 `examples.jsonl`，将 question 映射为 prompt。旧版有文本的 baseline.json、final.json 分别放在 step 0 和最后记录步。既无输入又无输出时忽略该条，只有得分的记录不会显示成回答。
-- 机器人训练优先读取 metrics.jsonl。旧版只有 progress.jsonl 时只读 stage 等于 PPO 的行，用 completed 作为迭代步，保留训练奖励、跌倒次数、吞吐与损失等。旧版 wandb-run.json 使用 videos 的 iteration 和 file，包含最终策略和中间回放。读取各视频旁的 metrics.json。相同步数有多个视频时不自动推断聚合值。
-- 不需要服务端 W&B 密钥。链接只接受 https://wandb.ai 下的运行链接，优先读取清单，其次读取旧的 wandb-run.json 或旧版日志中的链接。
+- 机器人训练优先读取 metrics.jsonl。旧版只有 progress.jsonl 时只读 stage 等于 PPO 的行，用 completed 作为迭代步，保留训练奖励、跌倒次数、吞吐与损失等。旧版视频清单使用 videos 的 iteration 和 file，包含最终策略和中间回放。读取各视频旁的 metrics.json。相同步数有多个视频时不自动推断聚合值。
+- 查看本地结果不需要 SwanLab 密钥。链接只接受 https://swanlab.cn 下的运行链接，优先读取清单，其次读取 swanlab-run.json 中的链接。
 
 ## 预览范围
 

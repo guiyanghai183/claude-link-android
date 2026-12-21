@@ -10,11 +10,11 @@ class LabRunTest {
             "series":[{"name":"memory/gib","axis":"step","points":[[1,12],[2,13]]},
                 {"name":"train/mean_reward","axis":"step","points":[[1,0.5],[2,1]]}],
             "videos":[{"path":"clip.mp4","step":200,"metrics":{"fell":false}}],
-            "wandb":"https://wandb.ai/team/project/runs/demo"
+            "swanlab":"https://swanlab.cn/@team/project/runs/demo"
         }"""))
         assertEquals("train/mean_reward",detail.curves.metrics.first().name)
         assertEquals("false",detail.clips.single().stats["fell"])
-        assertTrue(detail.wandb.isNotBlank())
+        assertTrue(detail.swanlab.isNotBlank())
         assertEquals(200L,nearestStep(listOf(400L,200L),300L))
         assertEquals(400L,nearestStep(listOf(400L,200L),null))
         assertNull(nearestStep(emptyList(),2L))
@@ -35,7 +35,7 @@ class LabRunTest {
             "seed":"0","path":"/example","check":true,"video":true}]}"""))
         assertTrue(list.runs.single().check)
         assertTrue(list.runs.single().title.contains("Seed 0"))
-        assertTrue(parseLabDetail(JSONObject("""{"series":[],"wandb":"https://wandb.ai.fake/a/b/runs/1"}""")).wandb.isEmpty())
+        assertTrue(parseLabDetail(JSONObject("""{"series":[],"swanlab":"https://swanlab.cn.fake/@a/b/runs/1"}""")).swanlab.isEmpty())
     }
 
     @Test fun reportsAndPartialViews() {

@@ -17,7 +17,7 @@ data class Rollout(val step: Long, val id: String, val kind: String, val prompt:
 data class Preflight(val objective: String, val duration: String, val dataset: String, val environment: String,
                      val metrics: Map<String, String>, val method: String, val resources: String,
                      val evaluation: String, val notes: String)
-data class LabDetail(val curves: Curves, val clips: List<RunClip>, val samples: List<Rollout>, val wandb: String,
+data class LabDetail(val curves: Curves, val clips: List<RunClip>, val samples: List<Rollout>, val swanlab: String,
                      val source: String, val report: Preflight? = null, val hasText: Boolean = samples.isNotEmpty(),
                      val hasCurves: Boolean = curves.metrics.isNotEmpty())
 
@@ -64,8 +64,8 @@ fun parseLabDetail(json: JSONObject): LabDetail {
             else -> 12
         }
     }
-    val url = json.optString("wandb").takeIf {
-        it.matches(Regex("https://wandb[.]ai/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/runs/[A-Za-z0-9_-]+"))
+    val url = json.optString("swanlab").takeIf {
+        it.matches(Regex("https://swanlab[.]cn/@[\\p{L}\\p{N}_.-]+/(?![.]{1,2}/)[\\p{L}\\p{N}_. -]+/runs/[A-Za-z0-9_-]+"))
     }.orEmpty()
     val report = json.optJSONObject("preflight")?.takeIf { it.optString("objective").isNotBlank() }?.let {
         Preflight(it.optString("objective"), it.optString("duration"), it.optString("dataset"),

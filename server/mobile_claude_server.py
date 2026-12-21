@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 
-APP_VERSION = "0.4.10"
+APP_VERSION = "0.4.11"
 DEFAULT_PORT = 18765
 RETENTION_DAYS = 7
 MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -3321,11 +3321,11 @@ def experiment_curves(path):
 
 
 
-# The experiment index only reads local projections of W&B runs over the SSH tunnel.
+# The experiment index only reads local projections of SwanLab runs over the SSH tunnel.
 EXPERIMENT_SCHEMA = "claude-link/v1"
-WANDB_URL = re.compile(r"https://wandb\.ai/[\w.-]+/[\w.-]+/runs/[\w-]+")
+SWANLAB_URL = re.compile(r"https://swanlab\.cn/@[\w.-]+/(?!\.{1,2}/)[\w. -]+/runs/[\w-]+")
 EXPERIMENT_FILES = ("run.json", "metrics.jsonl", "rollouts.jsonl", "examples.jsonl",
-                    "progress.jsonl", "policy.mp4", "wandb-run.json")
+                    "progress.jsonl", "policy.mp4", "swanlab-run.json")
 
 
 def _member(root, relative):
@@ -3360,9 +3360,7 @@ def _run_meta(root):
         return meta
     if _member(root, "metrics.jsonl") or _member(root, "rollouts.jsonl") or _member(root, "examples.jsonl"):
         return _read_object(root, "config.json")
-    if (root / "wandb").is_dir() and _member(root, "wandb/latest-run/files/output.log"):
-        return _read_object(root, "config.json")
-    if _member(root, "progress.jsonl") and (_member(root, "wandb-run.json") or _member(root, "policy.mp4")
+    if _member(root, "progress.jsonl") and (_member(root, "swanlab-run.json") or _member(root, "policy.mp4")
                                             or _member(root, "config.json")):
         return _read_object(root, "config.json")
     return None
@@ -3439,7 +3437,7 @@ def _index_entry(root, project, source, planned):
         # A single listing avoids repeated negative lookups over network mounts.
         with os.scandir(root) as entries:
             files = {entry.name: entry for entry in entries if entry.name in EXPERIMENT_FILES
-                     or entry.name in ("wandb", "clips")}
+                     or entry.name == "clips"}
         if not files:
             return None
         meta = _run_meta(root)
@@ -3462,7 +3460,7 @@ def _index_entry(root, project, source, planned):
             "planned": planned, "report": bool(report),
             "text": bool("rollouts.jsonl" in files or "examples.jsonl" in files),
             "video": bool(meta.get("videos") or "policy.mp4" in files or
-                          "wandb-run.json" in files and "clips" in files)
+                          "progress.jsonl" in files and "clips" in files)
         }
     except (OSError, RuntimeError, ValueError):
         return None
@@ -3591,8 +3589,8 @@ def _run_rows(root, notes):
             yield step, values
 
 
-def _run_videos(root, meta, wandb, notes):
-    records = meta.get("videos", wandb.get("videos", []))
+def _run_videos(root, meta, tracking, notes):
+    records = meta.get("videos", tracking.get("videos", []))
     videos = []
     if not isinstance(records, list):
         return videos
@@ -3622,17 +3620,11 @@ def _run_videos(root, meta, wandb, notes):
     return sorted(videos, key=lambda x: x["step"])
 
 
-def _run_wandb_url(root, meta, wandb):
-    value = str(meta.get("wandb_url") or wandb.get("url") or "").rstrip("/")
-    if WANDB_URL.fullmatch(value):
+def _run_swanlab_url(meta, tracking):
+    value = str(meta.get("swanlab_url") or tracking.get("url") or "").rstrip("/")
+    identity = meta.get("swanlab_run_id")
+    if SWANLAB_URL.fullmatch(value) and (not identity or value.rsplit("/", 1)[1] == identity):
         return value
-    # Older training jobs recorded the URL in stdout, not in config.json.
-    path = _member(root, "wandb/latest-run/files/output.log") or _member(root, "operations/train.log")
-    if path:
-        with contextlib.suppress(OSError), path.open("rb") as src:
-            match = WANDB_URL.search(src.read(65536).decode("utf-8", "replace"))
-            if match:
-                return match.group()
     return ""
 
 
@@ -3701,102 +3693,6 @@ def _run_samples(root, notes, last):
 
 # Optional SDK reader. Only a server-user-installed interpreter is ever used.
 # Neither the HTTP request nor a training manifest supplies executable code.
-_WANDB_SCAN = r"""
-import json, math, sys
-from wandb.proto.wandb_internal_pb2 import Record
-from wandb.sdk.internal.datastore import DataStore
-store = DataStore()
-store.open_for_scan(sys.argv[1])
-seen = False
-size = 0
-while True:
-    buf = store.scan_data()
-    if buf is None:
-        break
-    rec = Record.FromString(buf)
-    if rec.HasField("run"):
-        if rec.run.run_id != sys.argv[2] or (sys.argv[3] and rec.run.project != sys.argv[3]):
-            raise ValueError("run mismatch")
-        seen = True
-    if not seen or not rec.HasField("history"):
-        continue
-    row, media = {}, []
-    for item in rec.history.item:
-        parts = list(item.nested_key) or [item.key]
-        key = "/".join(parts)
-        if not key or key.startswith("_") or len(key) > 180 or len(item.value_json) > 1024:
-            continue
-        value = json.loads(item.value_json)
-        if type(value) in (int,float) and math.isfinite(value):
-            row[key] = value
-        if parts[-1] == "path" and isinstance(value,str) and value.startswith("media/videos/") and value.endswith(".mp4"):
-            media.append(value)
-    step = row.get("step", row.get("eval/iteration", row.get("train/iteration",row.get("global_step"))))
-    if type(step) != int or step < 0:
-        continue
-    clean = {k:v for k,v in row.items() if k not in ("step","train/iteration","eval/iteration","global_step")
-             and "/policy_video/" not in k and not k.startswith(("media/","live/"))}
-    line = json.dumps([step,clean,media],allow_nan=False)
-    size += len(line)
-    if size > 8000000:
-        raise ValueError("history size")
-    print(line)
-"""
-
-
-def _wandb_history(root, meta, url, notes):
-    home = Path.home().resolve()
-    runner = home / ".config/claude-link/wandb-python"
-    if not runner.is_file():
-        return None
-    run_id = url.rsplit("/", 1)[-1] if url else str(meta.get("wandb_run_id") or "")
-    project = url.split("/")[-3] if url else ""
-    if run_id and not re.fullmatch(r"[\w-]{1,100}", run_id):
-        return None
-    local = root / "wandb"
-    dirs = [local]
-    if run_id:
-        config = _read_object(home, ".config/claude-link/experiments.json")
-        caches = config.get("wandb_caches", [])
-        if isinstance(caches, list):
-            dirs.extend(Path(base) / root.name / "wandb" for base in caches[:8]
-                        if isinstance(base,str) and Path(base).is_absolute())
-    for folder in dirs:
-        try:
-            if not folder.is_dir() or folder.is_symlink():
-                continue
-            candidates = []
-            with os.scandir(folder) as entries:
-                for entry in entries:
-                    if not entry.is_dir(follow_symlinks=False) or not entry.name.startswith(("run-","offline-run-")):
-                        continue
-                    suffix = run_id or entry.name.rsplit("-",1)[-1]
-                    if not re.fullmatch(r"[\w-]{1,100}",suffix):
-                        continue
-                    binary = _member(folder.resolve(), entry.name + "/run-" + suffix + ".wandb")
-                    if binary:
-                        candidates.append((binary,suffix))
-                    if len(candidates) > 1:
-                        break
-            if len(candidates) != 1:
-                continue
-            binary, identity = candidates[0]
-            if binary.stat().st_size > 64 * 1024 * 1024:
-                notes.append("W&B 文件超过 64 MiB，使用标量日志")
-                return None
-            proc = subprocess.run([str(runner), "-I", "-B", "-c", _WANDB_SCAN, str(binary), identity, project],
-                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=14, check=True,
-                                  env={**os.environ, "CUDA_VISIBLE_DEVICES":"", "WANDB_MODE":"offline",
-                                       "WANDB_SILENT":"true"}, cwd=str(home))
-            rows = [json.loads(line) for line in proc.stdout.splitlines()]
-            if rows:
-                return binary.parent / "files", rows
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-            notes.append("W&B 记录暂不可读，使用标量日志")
-            return None
-    return None
-
-
 def experiment_run(root, view="full"):
     root = root.resolve()
     meta = _run_meta(root)
@@ -3806,28 +3702,22 @@ def experiment_run(root, view="full"):
     report = _preflight(meta)
     if view == "report":
         return {"series": [], "preflight": report}
-    wandb = _read_object(root, "wandb-run.json")
-    videos = _run_videos(root, meta, wandb, notes)
-    url = _run_wandb_url(root, meta, wandb)
-    # The v1 projection uses the very same scalar payload as W&B, including late eval points.
+    tracking = _read_object(root, "swanlab-run.json")
+    if not tracking and "videos" not in meta and _member(root, "progress.jsonl"):
+        # Old PPO archives may have a single tool-specific video manifest.
+        manifests = list(root.glob("*-run.json"))
+        if len(manifests) == 1:
+            tracking = {"videos": _read_object(root, manifests[0].name).get("videos", [])}
+    if meta.get("swanlab_mode") in ("degraded", "offline", "disabled", "local"):
+        notes.append("SwanLab 未连接或同步异常，正在显示本地记录")
+    videos = _run_videos(root, meta, tracking, notes)
+    url = _run_swanlab_url(meta, tracking)
+    # The v1 projection uses the very same scalar payload as SwanLab, including late eval points.
     standard = meta.get("schema") == EXPERIMENT_SCHEMA and _member(root, "metrics.jsonl")
     if view == "results" and standard:
         return {"series": [], "videos": videos, "samples": _run_samples(root, notes, None),
-                "preflight": report, "hasCurves": True, "wandb": url,
+                "preflight": report, "hasCurves": True, "swanlab": url,
                 "metricSource": "projection", "note": " · ".join(notes)}
-    history = None if standard else _wandb_history(root, meta, url, notes)
-    if history:
-        media_root, rows = history
-        known_steps = {v["step"] for v in videos}
-        for step, fields, media in rows:
-            if step in known_steps or len(videos) >= 100:
-                continue
-            for name in media:
-                path = _member(media_root.resolve(), name)
-                if path and path.suffix.lower() == ".mp4" and path.stat().st_size:
-                    stats = {k[5:]: v for k,v in fields.items() if k.startswith("eval/")}
-                    videos.append({"step":step, "path":str(path), "title":"W&B · " + path.name, "metrics":stats})
-        videos.sort(key=lambda item: item["step"])
     cells, last = 0, None
 
     def log(step, name, value):
@@ -3857,11 +3747,6 @@ def experiment_run(root, view="full"):
         last = max(step, last or 0)
         for name, value in _numeric_fields(row):
             log(step, name, value)
-    if history:
-        for step, fields, _ in history[1]:
-            last = max(step, last or 0)
-            for name, value in fields.items():
-                log(step, name, value)
     series = []
     for name, observations in values.items():
         points = [[x, y] for x, y in sorted(observations.items())]
@@ -3871,7 +3756,7 @@ def experiment_run(root, view="full"):
                 ("rollouts.jsonl", "examples.jsonl", "baseline.json", "final.json")))
     return {"series": [] if view == "results" else series, "videos": videos, "samples": samples,
             "preflight": report, "hasText": has_text, "hasCurves": bool(series),
-            "wandb": url, "metricSource": "wandb" if history else "projection" if standard else "local",
+            "swanlab": url, "metricSource": "projection" if standard else "local",
             "note": " · ".join(notes)}
 
 

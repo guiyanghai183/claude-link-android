@@ -1,4 +1,4 @@
-# Claude Link 0.4.7
+# Claude Link 0.4.11
 
 ## 划词翻译
 

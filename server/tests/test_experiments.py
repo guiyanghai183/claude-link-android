@@ -24,7 +24,7 @@ class ExperimentTests(unittest.TestCase):
 
     def test_manifest_and_sparse_metrics(self):
         self.write("run.json", {"schema": "claude-link/v1", "project": "demo", "task": "text",
-                                "seed": 0, "wandb_url": "https://wandb.ai/team/project/runs/example"})
+                                "seed": 0, "swanlab_url": "https://swanlab.cn/@team/project/runs/example"})
         self.write("metrics.jsonl", '{"step":10,"eval/acc":0.8}\n{"step":0,"eval/acc":0}\n'
                    '{"step":10,"train/loss":0.1}\n{"step":10,"eval/acc":0.9}\n{"step":4')
         self.write("rollouts.jsonl", '{"sample_id":"q1","step":10,"prompt":"问","response":"答","reward":1}')
@@ -34,7 +34,7 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual((run["project"], run["seed"], run["source"]), ("demo", "0", "RAM"))
         self.assertEqual(bridge.experiment_index(self.root)["runs"][0]["name"], "run 1")
         body = bridge.experiment_run(self.root)
-        self.assertTrue(body["wandb"])
+        self.assertTrue(body["swanlab"])
         self.assertEqual(body["series"][0]["points"], [[0, 0], [10, .9]])
         self.assertEqual(body["series"][1]["points"], [[10, .1]])
         [sample] = body["samples"]
@@ -46,9 +46,9 @@ class ExperimentTests(unittest.TestCase):
                    '{"step":100,"question":"Q","response":"B","evidence":{"tool":"yes"}}\n')
         self.write("baseline.json", [{"question":"Q","response":"old"},{"id":"numeric","loss":.2}])
         self.write("final.json", [{"question":"other","response":"C"}])
-        self.write("operations/train.log", "W&B https://wandb.ai/team/exp/runs/example\nprivate line")
+        self.write("swanlab-run.json", {"url":"https://swanlab.cn/@team/exp/runs/example"})
         body = bridge.experiment_run(self.root)
-        self.assertEqual(body["wandb"],"https://wandb.ai/team/exp/runs/example")
+        self.assertEqual(body["swanlab"],"https://swanlab.cn/@team/exp/runs/example")
         a,b,c = body["samples"]
         self.assertEqual(a["id"], b["id"])
         self.assertEqual(c["step"], 100)
@@ -58,7 +58,7 @@ class ExperimentTests(unittest.TestCase):
         self.write("progress.jsonl", '{"stage":"init","completed":3,"mean_reward":55}\n'
                    '{"stage":"PPO","completed":6,"steps":1600,"mean_reward":2,"loss":{"value":0.25}}\n'
                    '{"stage":"render","completed":1,"mean_reward":99}')
-        self.write("wandb-run.json", {"videos":[{"iteration":6,"file":"policy.mp4"},
+        self.write("swanlab-run.json", {"videos":[{"iteration":6,"file":"policy.mp4"},
                                                {"iteration":3,"file":"clips/iter-0003/policy.mp4"}]})
         for prefix,score in [("",.8),("clips/iter-0003/",.4)]:
             self.write(prefix+"metrics.json",{"completion_fraction":score,"fell":False})
@@ -74,13 +74,13 @@ class ExperimentTests(unittest.TestCase):
     def test_invalid_video_paths_are_not_exposed(self):
         outside = self.root.parent / "outside.mp4"
         outside.write_bytes(b"secret")
-        self.write("run.json", {"schema":"claude-link/v1","wandb_url":"https://wandb.ai.example.org/x/y/runs/abc",
+        self.write("run.json", {"schema":"claude-link/v1","swanlab_url":"https://swanlab.cn.example.org/x/y/runs/abc",
                                 "videos":[{"step":3,"file":name} for name in
                                           ("../outside.mp4",str(outside),"absent.mp4","data.txt")]})
         self.write("data.txt","not a video")
         body = bridge.experiment_run(self.root)
         self.assertFalse(body["videos"])
-        self.assertFalse(body["wandb"])
+        self.assertFalse(body["swanlab"])
         self.assertTrue(body["note"])
 
     def test_unrelated_files_not_indexed(self):
@@ -110,7 +110,7 @@ class ExperimentTests(unittest.TestCase):
     def test_writer_and_generic_discovery_accept_new_project(self):
         from claude_link_run import RunRecorder
         from unittest.mock import Mock
-        fake = Mock(id="demo", url="https://wandb.ai/team/example/runs/demo")
+        fake = Mock(mode="online", id="demo", url="https://swanlab.cn/@team/example/runs/demo")
         home = self.root.parent
         cfg = home / ".config/claude-link/experiments.json"
         cfg.parent.mkdir(parents=True)
@@ -119,7 +119,10 @@ class ExperimentTests(unittest.TestCase):
         writer = RunRecorder(run,project="new-project",task="demo",seed=7,run=fake)
         writer.metrics(25,{"train/loss":0.25})
         writer.rollout(25,sample_id="x",prompt="input",response="output")
-        fake.log.assert_called_once_with(json.loads((run/"metrics.jsonl").read_text()))
+        row = json.loads((run/"metrics.jsonl").read_text())
+        step = row.pop("step")
+        fake.log.assert_called_once_with(row, step=step)
+        self.assertEqual(json.loads((run/"run.json").read_text())["swanlab_run_id"], "demo")
         with patch.object(bridge.Path,"home",return_value=home):
             [found] = bridge.experiment_index()["runs"]
             detail = bridge.experiment_run(Path(found["path"]))
@@ -132,27 +135,41 @@ class ExperimentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             writer.metrics(26,{"train/loss":float("nan")})
 
-    def test_sdk_history_uses_custom_steps_and_falls_back_on_error(self):
-        from subprocess import CompletedProcess,TimeoutExpired
-        home = self.root.parent
-        link = home / ".config/claude-link/wandb-python"
-        link.parent.mkdir(parents=True)
-        link.touch()
-        self.write("metrics.jsonl",'{"step":99,"train/loss":2}')
-        self.write("wandb/run-fixture-abc/run-abc.wandb","test")
-        self.write("wandb/run-fixture-abc/files/media/videos/sample.mp4","video")
-        output = b'[99,{"train/loss":1},["media/videos/sample.mp4"]]\n'
-        with patch.object(bridge.Path,"home",return_value=home), patch.object(bridge.subprocess,"run") as proc:
-            proc.return_value = CompletedProcess([],0,stdout=output)
-            data = bridge.experiment_run(self.root)
-            self.assertEqual(data["metricSource"],"wandb")
-            self.assertEqual(data["series"][0]["points"],[[99,1]])
-            self.assertEqual(data["videos"][0]["step"],99)
-            proc.side_effect = TimeoutExpired([],14)
-            fallback = bridge.experiment_run(self.root)
-            self.assertEqual(fallback["metricSource"],"local")
-            self.assertEqual(fallback["series"][0]["points"],[[99,2]])
-            self.assertTrue(fallback["note"])
+    def test_offline_never_accesses_url(self):
+        from claude_link_run import RunRecorder
+        class Offline:
+            mode = "offline"
+            def log(self, row, step):
+                raise ConnectionError()
+            def finish(self, state):
+                self.state = state
+        sdk = Offline()
+        with self.assertWarns(RuntimeWarning):
+            with RunRecorder(self.root, project="p", task="t", seed=0, run=sdk) as w:
+                w.metrics(12, {"train/loss": 2})
+        self.assertEqual(sdk.state, "success")
+        result = bridge.experiment_run(self.root)
+        self.assertEqual(result["series"][0]["points"], [[12, 2]])
+        self.assertFalse(result["swanlab"])
+        self.assertIn("SwanLab", result["note"])
+
+    def test_unavailable_sdk_and_local_first(self):
+        from claude_link_run import RunRecorder
+        with patch.object(Path, "home", return_value=self.root.parent), \
+                patch("claude_link_run._open_swanlab", side_effect=ImportError()), self.assertWarns(RuntimeWarning):
+            with RunRecorder.online(self.root, project="p", task="t", seed=0) as w:
+                w.metrics(0, {"eval/score": 1})
+        self.assertEqual(bridge.experiment_run(self.root)["series"][0]["points"], [[0, 1]])
+
+    def test_online_link_in_both_views_and_reject_mismatched_id(self):
+        url = "https://swanlab.cn/@team/项目-1/runs/abc"
+        meta = {"schema":"claude-link/v1", "swanlab_url": url, "swanlab_run_id":"abc"}
+        self.write("run.json", meta)
+        self.write("metrics.jsonl", '{"step":0,"eval/score":1}')
+        for view in ("curves", "results"):
+            self.assertEqual(bridge.experiment_run(self.root, view)["swanlab"], url)
+        self.write("run.json", dict(meta, swanlab_run_id="other"))
+        self.assertFalse(bridge.experiment_run(self.root)["swanlab"])
 
     def test_plan_before_submission_and_automatic_binding(self):
         from claude_link_run import RunRecorder, register_plan

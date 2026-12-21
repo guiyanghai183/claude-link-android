@@ -1,9 +1,10 @@
-"""One writer per new training run. Pass a live wandb.Run, or None when offline."""
+"""One writer per new training run. Use RunRecorder.online() on rank zero or omit run for local-only tests."""
 import json
 import math
 import os
 import subprocess
 import tempfile
+import warnings
 from pathlib import Path
 
 
@@ -53,7 +54,130 @@ def register_plan(*, project, run_id, task, seed, preflight):
     return path
 
 
+def _open_swanlab(root, project):
+    import swanlab
+    # Avoid collecting source, environment, host data and terminal output.
+    settings = swanlab.Settings(
+        interactive=False, terminal={"proxy_type": "none"},
+        probe={key: False for key in ("git", "runtime", "hardware", "requirements",
+                                      "conda", "swanlab", "monitor")})
+    return swanlab.init(project=project, name=root.name, public=False,
+                        mode="online", on_online_error="offline",
+                        log_dir=str(root / "swanlog"), settings=settings)
+
+
+class _SwanLabWorker:
+    """Use an explicitly configured SDK interpreter without modifying training dependencies."""
+    def __init__(self, interpreter, root, project):
+        import socket
+        self.sock, child = socket.socketpair()
+        self.sock.settimeout(30)
+        self.stream = self.sock.makefile("rb")
+        with child:
+            self.proc = subprocess.Popen(
+                [str(interpreter), "-I", str(Path(__file__).resolve()), "--swanlab", str(child.fileno())],
+                pass_fds=(child.fileno(),), stdin=subprocess.DEVNULL,
+                env={**os.environ, "CUDA_VISIBLE_DEVICES": ""})
+        self.mode, self.id, self.url = self._call(root=str(root), project=project)
+
+    def _close(self):
+        self.stream.close()
+        self.sock.close()
+        try:
+            self.proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait()
+
+    def _call(self, **request):
+        try:
+            self.sock.sendall(json.dumps(request, allow_nan=False).encode() + b"\n")
+            return json.loads(self.stream.readline(8192))
+        except Exception:
+            self._close()
+            raise
+
+    def log(self, row, step):
+        self._call(row=row, step=step)
+
+    def video(self, path, title, step):
+        self._call(video=str(path), title=title, step=step)
+
+    def finish(self, state):
+        self.sock.settimeout(90)
+        self._call(finish=state)
+        self._close()
+
+
+def _serve_swanlab(fd):
+    import socket
+    import swanlab
+    with socket.socket(fileno=fd) as channel, channel.makefile("rb") as stream:
+        init = json.loads(stream.readline())
+        run = _open_swanlab(Path(init["root"]), init["project"])
+        url = run.url if run.mode == "online" else None
+        channel.sendall(json.dumps([run.mode, run.id, url]).encode() + b"\n")
+        for line in stream:
+            msg = json.loads(line)
+            if "finish" in msg:
+                run.finish(state=msg["finish"])
+                channel.sendall(b"true\n")
+                return
+            if "video" in msg:
+                msg["row"] = {"eval/policy_video": swanlab.Video(msg["video"], format="mp4", caption=msg["title"])}
+            run.log(msg["row"], step=msg["step"])
+            channel.sendall(b"true\n")
+        run.finish(state="crashed")
+
+
 class RunRecorder:
+    @classmethod
+    def online(cls, root, *, project, task, seed, preflight=None):
+        """Open a new private run. Validate the output directory before contacting the SDK."""
+        writer = cls(root, project=project, task=task, seed=seed, preflight=preflight)
+        try:
+            interpreter = Path.home() / ".config/claude-link/swanlab-python"
+            if os.name == "posix" and interpreter.is_file():
+                run = _SwanLabWorker(interpreter, writer.root, project)
+            else:
+                run = _open_swanlab(writer.root, project)
+        except Exception as exc:
+            writer._failed("init", exc)
+        else:
+            writer._attach(run)
+        return writer
+
+    def _failed(self, stage, exc):
+        self.meta["swanlab_mode"] = "degraded"
+        self._save()
+        warnings.warn(f"SwanLab {stage} failed ({type(exc).__name__}). Check metrics.jsonl before retrying.",
+                      RuntimeWarning, stacklevel=2)
+
+    def _attach(self, run):
+        self.run = run
+        mode = run.mode
+        self.meta["swanlab_mode"] = mode
+        if mode == "online":
+            self.meta["swanlab_run_id"] = run.id
+            self.meta["swanlab_url"] = run.url
+        else:
+            warnings.warn("SwanLab is offline. Local metrics remain available.", RuntimeWarning)
+        self._save()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, exc, traceback):
+        self.finish("crashed" if kind else "success")
+
+    def finish(self, state="success"):
+        run, self.run = self.run, None
+        if run is not None:
+            try:
+                run.finish(state=state)
+            except Exception as exc:
+                self._failed("finish", exc)
+
     def __init__(self, root, *, project, task, seed, run=None, preflight=None):
         self.root = Path(root).resolve()
         self.root.mkdir(exist_ok=True, parents=True)
@@ -71,12 +195,9 @@ class RunRecorder:
         if preflight is not None:
             self.meta["preflight"] = validate_preflight(preflight)
         if run is not None:
-            self.meta["wandb_run_id"] = run.id
-            if run.url:
-                self.meta["wandb_url"] = run.url
-            run.define_metric("step")
-            run.define_metric("*", step_metric="step")
-        self._save()
+            self._attach(run)
+        else:
+            self._save()
 
     def _save(self):
         tmp = self.root / "run.json.tmp"
@@ -96,10 +217,12 @@ class RunRecorder:
         if not scalars or any(not isinstance(k,str) or not k.strip() or k.startswith("_")
                               or type(v) not in (int,float) or not math.isfinite(v) for k,v in scalars.items()):
             raise ValueError("Log only finite scalar values with named keys")
-        record = self._append("metrics.jsonl",step,scalars)
+        self._append("metrics.jsonl", step, scalars)
         if self.run is not None:
-            # Use a custom x-axis. Late evaluations can refer to earlier weights.
-            self.run.log(record)
+            try:
+                self.run.log(dict(scalars), step=step)
+            except Exception as exc:
+                self._failed("log", exc)
 
     def rollout(self, step, *, sample_id, prompt, response, **fields):
         if not sample_id or not isinstance(prompt,str) or not isinstance(response,str):
@@ -130,5 +253,13 @@ class RunRecorder:
         self.meta["videos"].append(video)
         self._save()
         if publish_media and self.run is not None:
-            import wandb
-            self.run.log({"step":step, "eval/policy_video":wandb.Video(str(path),format="mp4",caption=title)})
+            if isinstance(self.run, _SwanLabWorker):
+                return self.run.video(path, title, step)
+            import swanlab
+            self.run.log({"eval/policy_video": swanlab.Video(str(path), format="mp4", caption=title)}, step=step)
+
+
+if __name__ == "__main__":
+    import sys
+    if len(sys.argv) == 3 and sys.argv[1] == "--swanlab":
+        _serve_swanlab(int(sys.argv[2]))

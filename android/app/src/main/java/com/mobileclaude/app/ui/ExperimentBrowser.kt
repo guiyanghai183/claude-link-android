@@ -208,9 +208,9 @@ private fun RunDetail(vm: AppViewModel, run: LabRun, data: LabDetail, charts: Bo
                     Caption(listOf(run.source,run.name).filter { it.isNotBlank() }.joinToString(" · "))
                 }
                 CopyNameButton(run.copyNames())
-                if (data.wandb.isNotBlank()) TextButton({
-                    runCatching { uri.openUri(data.wandb) }.onFailure { vm.showError("无法打开 W&B 链接") }
-                }) { Text("W&B ↗") }
+                if (data.swanlab.isNotBlank()) TextButton({
+                    runCatching { uri.openUri(data.swanlab) }.onFailure { vm.showError("无法打开 SwanLab 链接") }
+                }) { Text("SwanLab ↗") }
             }
         }
         val report = data.report
@@ -229,8 +229,7 @@ private fun RunDetail(vm: AppViewModel, run: LabRun, data: LabDetail, charts: Bo
         }
         item {
             Caption(when (data.source) {
-                "wandb" -> "W&B 运行记录 · 本地读取"
-                "projection" -> if (data.wandb.isBlank()) "统一指标 · metrics.jsonl" else "W&B 同步指标 · metrics.jsonl"
+                "projection" -> if (data.swanlab.isBlank()) "统一指标 · metrics.jsonl" else "SwanLab · 本地曲线"
                 else -> "本地指标日志"
             })
         }
